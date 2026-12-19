@@ -11,10 +11,12 @@ import {
   MODEL_CATALOG,
   ModelPresetIdSchema,
   ReasoningEffortSchema,
-  RevelationOutputSchema,
+  RevelationLLMOutputSchema,
   RoutingModeSchema,
+  normalizeRevelationOutput,
   type ProviderId,
   type Revelation,
+  type RevelationLLMOutput,
 } from '@/types/revelation';
 import { buildDiscoveryPrompt, PHANEROSIS_SYSTEM_PROMPT } from '@/lib/phanerosis-prompt';
 
@@ -72,11 +74,140 @@ function createDirectModel(provider: ProviderId, apiKey: string, modelId: string
   return anthropic(modelId);
 }
 
+function extractErrorDetails(err: unknown): { message: string; statusCode?: number; name: string } {
+  if (!err || typeof err !== 'object') {
+    return { message: String(err ?? 'Unknown error'), name: 'UnknownError' };
+  }
+
+  const obj = err as Record<string, unknown>;
+  const name = typeof obj.name === 'string' ? obj.name : 'Error';
+
+  // Unwrap AI SDK RetryError -> lastError
+  if (obj.lastError && typeof obj.lastError === 'object') {
+    const inner = extractErrorDetails(obj.lastError);
+    if (inner.message) {
+      return {
+        message: inner.message,
+        statusCode: inner.statusCode ?? (typeof obj.statusCode === 'number' ? obj.statusCode : undefined),
+        name: inner.name || name,
+      };
+    }
+  }
+
+  const statusCode = typeof obj.statusCode === 'number' ? obj.statusCode : undefined;
+  let bodySnippet = '';
+
+  if (typeof obj.responseBody === 'string' && obj.responseBody.trim()) {
+    try {
+      const parsedBody = JSON.parse(obj.responseBody) as Record<string, unknown>;
+      const nestedErr = parsedBody.error as Record<string, unknown> | string | undefined;
+      if (typeof nestedErr === 'string') {
+        bodySnippet = nestedErr;
+      } else if (nestedErr && typeof nestedErr === 'object' && typeof nestedErr.message === 'string') {
+        bodySnippet = nestedErr.message;
+      } else if (typeof parsedBody.message === 'string') {
+        bodySnippet = parsedBody.message;
+      }
+    } catch {
+      bodySnippet = obj.responseBody.trim().slice(0, 220);
+    }
+  }
+
+  const baseMessage = typeof obj.message === 'string' ? obj.message : 'An unexpected error occurred.';
+  const combined =
+    bodySnippet && !baseMessage.includes(bodySnippet)
+      ? `${baseMessage} — ${bodySnippet}`
+      : baseMessage;
+
+  return { message: combined, statusCode, name };
+}
+
+function sanitizeErrorDetail(raw: string, secrets: string[]): string {
+  let clean = raw;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 6) {
+      clean = clean.split(secret).join('[REDACTED]');
+    }
+  }
+  // Scrub common key prefixes defensively
+  clean = clean
+    .replace(/\b(sk-ant-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
+    .replace(/\b(AIza[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
+    .replace(/\b(vck_[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.slice(0, 280);
+}
+
+function isStructuredOutputFailure(name: string, message: string): boolean {
+  const lowerName = name.toLowerCase();
+  const lowerMsg = message.toLowerCase();
+  return (
+    lowerName.includes('noobjectgenerated') ||
+    lowerName.includes('typevalidation') ||
+    lowerName.includes('jsonparse') ||
+    lowerMsg.includes('response_format') ||
+    lowerMsg.includes('json schema') ||
+    lowerMsg.includes('structured output') ||
+    lowerMsg.includes('schema validation') ||
+    lowerMsg.includes('could not parse') ||
+    lowerMsg.includes('no object generated') ||
+    lowerMsg.includes('did not match schema')
+  );
+}
+
+function extractJsonObject(text: string): unknown {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw new Error('Fallback response did not contain a valid JSON object.');
+  }
+}
+
+const RAW_JSON_SHAPE_HINT = `Return ONLY a single valid JSON object (no markdown fences, no commentary before or after) matching these exact keys:
+{
+  "title": string,
+  "subtitle": string,
+  "epigraph": string,
+  "lens": "topical" | "categorical" | "multi-connection",
+  "topicalThemes": string[],
+  "categoricalThemes": string[],
+  "languages": ("Hebrew" | "Greek" | "Aramaic")[],
+  "depthTier": "Deep" | "Profound" | "Unsearchable",
+  "summary": string,
+  "canonArc": [{ "reference": string, "book": string, "text": string, "translation": string, "roleInWeave": string }],
+  "lexicon": [{ "word": string, "transliteration": string, "language": "Hebrew" | "Greek" | "Aramaic", "strongs": string, "literalMeaning": string, "wordPicture": string, "keyOccurrences": string[] }],
+  "movements": [{
+    "number": number,
+    "heading": string,
+    "narrative": string,
+    "scriptures": [{ "reference": string, "quote": string }],
+    "originalLanguageSpotlight": { "word": string, "transliteration": string, "language": "Hebrew" | "Greek" | "Aramaic", "strongs": string | null, "insight": string } | null,
+    "comparisonTable": { "title": string, "leftHeader": string, "rightHeader": string, "rows": [{ "left": string, "right": string }] } | null,
+    "progressionSteps": string[] | null,
+    "keyTakeaway": string
+  }],
+  "epistemicNote": string | null,
+  "phanerosisReflection": string,
+  "nextThreads": [string, string, string]
+}`;
+
 export async function POST(req: Request) {
   const startedAt = performance.now();
   let lensForMetric = 'unknown';
   let modelIdForMetric = 'gemini-neon-high';
+  let resolvedModelForLog = 'unknown';
   let pathForMetric: 'direct' | 'gateway' | 'unconfigured' = 'unconfigured';
+  const secretsToScrub: string[] = [];
 
   try {
     let rawBody: unknown;
@@ -105,12 +236,15 @@ export async function POST(req: Request) {
     const routingMode = input.routingMode ?? 'auto';
     const customModel = input.customModelId?.trim() || '';
 
-    // Per-request personal keys arrive strictly via headers (never logged or persisted)
     const headerProviderKey = req.headers.get('x-phanerosis-api-key')?.trim() || '';
     const headerGatewayKey = req.headers.get('x-phanerosis-gateway-key')?.trim() || '';
+    if (headerProviderKey) secretsToScrub.push(headerProviderKey);
+    if (headerGatewayKey) secretsToScrub.push(headerGatewayKey);
 
     const providerKey = headerProviderKey || getServerProviderKey(preset.provider);
     const gatewayToken = headerGatewayKey || getServerGatewayToken();
+    if (providerKey) secretsToScrub.push(providerKey);
+    if (gatewayToken) secretsToScrub.push(gatewayToken);
 
     const useDirect =
       routingMode === 'direct'
@@ -139,66 +273,103 @@ export async function POST(req: Request) {
       );
     }
 
-    let result;
+    const userPrompt = buildDiscoveryPrompt(input);
+
+    let activeModel: Parameters<typeof generateText>[0]['model'];
+    let gatewayOptions:
+      | {
+          tags: string[];
+          byok?: Record<string, Array<{ apiKey: string }>>;
+        }
+      | undefined;
 
     if (useDirect) {
       pathForMetric = 'direct';
-      const resolvedModelId = customModel || preset.directModelId;
-      result = await generateText({
-        model: createDirectModel(preset.provider, providerKey, resolvedModelId),
-        system: PHANEROSIS_SYSTEM_PROMPT,
-        prompt: buildDiscoveryPrompt(input),
-        reasoning: reasoningEffort,
-        output: Output.object({
-          schema: RevelationOutputSchema,
-        }),
-      });
+      resolvedModelForLog = customModel || preset.directModelId;
+      activeModel = createDirectModel(preset.provider, providerKey, resolvedModelForLog);
     } else {
       pathForMetric = 'gateway';
-      const resolvedGatewayModelId = customModel
+      resolvedModelForLog = customModel
         ? customModel.includes('/')
           ? customModel
           : `${preset.provider}/${customModel}`
         : preset.gatewayModelId;
 
-      const gatewayModel = headerGatewayKey
-        ? createGateway({ apiKey: headerGatewayKey })(resolvedGatewayModelId)
-        : resolvedGatewayModelId;
+      activeModel = headerGatewayKey
+        ? createGateway({ apiKey: headerGatewayKey })(resolvedModelForLog)
+        : resolvedModelForLog;
 
-      const gatewayOptions: {
-        tags: string[];
-        byok?: Record<string, Array<{ apiKey: string }>>;
-      } = {
+      gatewayOptions = {
         tags: ['phanerosis', `lens:${input.lens}`, `model:${preset.id}`],
       };
 
-      // Forward request-scoped BYOK credential only when user opted into gateway routing with a provider key
       if (providerKey) {
         gatewayOptions.byok = {
           [preset.provider]: [{ apiKey: providerKey }],
         };
       }
-
-      result = await generateText({
-        model: gatewayModel,
-        system: PHANEROSIS_SYSTEM_PROMPT,
-        prompt: buildDiscoveryPrompt(input),
-        reasoning: reasoningEffort,
-        output: Output.object({
-          schema: RevelationOutputSchema,
-        }),
-        providerOptions: {
-          gateway: gatewayOptions,
-        },
-      });
     }
 
-    if (!result.output) {
+    const providerOpts = gatewayOptions ? { gateway: gatewayOptions } : undefined;
+    let rawOutput: RevelationLLMOutput | undefined;
+    let usedModelId: string | undefined;
+
+    try {
+      const result = await generateText({
+        model: activeModel,
+        system: PHANEROSIS_SYSTEM_PROMPT,
+        prompt: userPrompt,
+        reasoning: reasoningEffort,
+        maxOutputTokens: 16384,
+        output: Output.object({
+          schema: RevelationLLMOutputSchema,
+        }),
+        providerOptions: providerOpts,
+      });
+      rawOutput = result.output;
+      usedModelId = result.response.modelId;
+    } catch (primaryErr) {
+      const extracted = extractErrorDetails(primaryErr);
+      if (!isStructuredOutputFailure(extracted.name, extracted.message)) {
+        throw primaryErr;
+      }
+
+      console.warn('[phanerosis/discover] structured output fallback triggered', {
+        model: resolvedModelForLog,
+        path: pathForMetric,
+        name: extracted.name,
+        message: sanitizeErrorDetail(extracted.message, secretsToScrub),
+      });
+
+      // Fallback: raw JSON text generation + manual extraction & validation
+      const fallbackResult = await generateText({
+        model: activeModel,
+        system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}`,
+        prompt: userPrompt,
+        reasoning: reasoningEffort,
+        maxOutputTokens: 16384,
+        providerOptions: providerOpts,
+      });
+
+      const parsedJson = extractJsonObject(fallbackResult.text);
+      const validated = RevelationLLMOutputSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        throw new Error(
+          `Structured JSON validation failed: ${validated.error.issues[0]?.path.join('.')} ${validated.error.issues[0]?.message ?? ''}`
+        );
+      }
+      rawOutput = validated.data;
+      usedModelId = fallbackResult.response.modelId;
+    }
+
+    if (!rawOutput) {
       throw new Error('The revelation engine returned an empty structured response.');
     }
 
+    const normalized = normalizeRevelationOutput(rawOutput, input.lens);
+
     const revelation: Revelation = {
-      ...result.output,
+      ...normalized,
       id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       isLiveGenerated: true,
       createdAt: new Date().toISOString(),
@@ -218,7 +389,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       revelation,
-      modelUsed: result.response.modelId ?? preset.directModelId,
+      modelUsed: usedModelId ?? resolvedModelForLog,
       routePath: pathForMetric,
     });
   } catch (err) {
@@ -233,61 +404,109 @@ export async function POST(req: Request) {
       model: modelIdForMetric,
     });
 
-    const rawMessage = err instanceof Error ? err.message : 'An unexpected error occurred.';
-    const lower = rawMessage.toLowerCase();
+    const { message, statusCode, name } = extractErrorDetails(err);
+    const sanitizedDetail = sanitizeErrorDetail(message, secretsToScrub);
+    const lower = sanitizedDetail.toLowerCase();
+
+    console.error('[phanerosis/discover]', {
+      model: resolvedModelForLog,
+      path: pathForMetric,
+      statusCode,
+      name,
+      message: sanitizedDetail,
+    });
 
     if (
+      statusCode === 401 ||
       lower.includes('invalid api key') ||
       lower.includes('incorrect api key') ||
       lower.includes('api key not valid') ||
+      lower.includes('invalid x-api-key') ||
       lower.includes('unauthenticated') ||
-      lower.includes('unauthorized') ||
-      lower.includes('authentication')
+      lower.includes('unauthorized')
     ) {
       return NextResponse.json(
         {
           code: 'KEY_REQUIRED',
           error: 'The provider rejected the API key. Double-check your key in API Keys settings.',
           setupHint: 'Verify there are no extra spaces or expired credentials for the selected model.',
+          detail: sanitizedDetail,
         },
         { status: 401 }
       );
     }
 
-    if (lower.includes('credit') || lower.includes('budget') || lower.includes('quota') || lower.includes('billing')) {
+    if (
+      statusCode === 402 ||
+      lower.includes('credit') ||
+      lower.includes('budget') ||
+      lower.includes('quota') ||
+      lower.includes('billing') ||
+      lower.includes('insufficient')
+    ) {
       return NextResponse.json(
         {
           code: 'GATEWAY_BUDGET',
           error: 'The API account reported a quota, credit, or billing limit for this model.',
+          detail: sanitizedDetail,
         },
         { status: 402 }
       );
     }
 
-    if (lower.includes('model') && (lower.includes('not found') || lower.includes('does not exist') || lower.includes('access'))) {
+    if (
+      statusCode === 404 ||
+      (lower.includes('model') &&
+        (lower.includes('not found') ||
+          lower.includes('does not exist') ||
+          lower.includes('not_found') ||
+          lower.includes('not supported') ||
+          lower.includes('access')))
+    ) {
       return NextResponse.json(
         {
           code: 'MODEL_ACCESS',
-          error: 'Your key does not currently have access to that exact model ID. You can enter a custom model ID under Advanced in API Keys settings.',
+          error:
+            'Your key does not currently have access to that exact model ID. You can test your key or enter a custom model ID under Advanced in API Keys settings.',
+          detail: sanitizedDetail,
         },
         { status: 404 }
       );
     }
 
-    if (lower.includes('rate limit') || lower.includes('429')) {
+    if (statusCode === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
       return NextResponse.json(
         {
           code: 'RATE_LIMITED',
           error: 'Rate limit reached for this provider right now. Pause a moment and try again.',
+          detail: sanitizedDetail,
         },
         { status: 429 }
+      );
+    }
+
+    if (
+      statusCode === 504 ||
+      lower.includes('timeout') ||
+      lower.includes('timed out') ||
+      lower.includes('aborted')
+    ) {
+      return NextResponse.json(
+        {
+          code: 'TIMEOUT',
+          error:
+            'The request took longer than the function timeout. Try switching Reasoning Effort to Medium and running again.',
+          detail: sanitizedDetail,
+        },
+        { status: 504 }
       );
     }
 
     return NextResponse.json(
       {
         code: 'DISCOVERY_ERROR',
-        error: 'Unable to complete this revelation unveiling. Please refine your prompt and try again.',
+        error: 'Unable to complete this revelation unveiling. See diagnostic detail below.',
+        detail: sanitizedDetail,
       },
       { status: 500 }
     );

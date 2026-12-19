@@ -72,6 +72,7 @@ export function DiscoveryEngine({
     code?: string;
     message: string;
     setupHint?: string;
+    detail?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -178,6 +179,7 @@ export function DiscoveryEngine({
           code: data.code,
           message: data.error || 'Could not unveil this revelation right now.',
           setupHint: data.setupHint,
+          detail: data.detail,
         });
         return;
       }
@@ -576,6 +578,18 @@ export function DiscoveryEngine({
                 {errorState.setupHint && (
                   <p className="mt-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                     {errorState.setupHint}
+                  </p>
+                )}
+                {errorState.detail && (
+                  <p
+                    className="mt-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] leading-snug"
+                    style={{
+                      backgroundColor: 'var(--bg-inset)',
+                      borderColor: 'var(--border-muted)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    Diagnostic: {errorState.detail}
                   </p>
                 )}
                 {(errorState.code === 'KEY_REQUIRED' ||

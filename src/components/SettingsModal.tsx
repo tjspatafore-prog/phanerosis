@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,6 +10,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  RefreshCw,
   Trash2,
   Upload,
   X,
@@ -90,6 +92,9 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
     null
   );
   const [savedNotice, setSavedNotice] = useState(false);
+  const [testStates, setTestStates] = useState<
+    Record<string, { status: 'idle' | 'testing' | 'ok' | 'error'; text?: string }>
+  >({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -97,6 +102,7 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
       setDraft(settings);
       setUploadNotice(null);
       setSavedNotice(false);
+      setTestStates({});
     }
   }, [isOpen, settings]);
 
@@ -110,6 +116,46 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
         [slot]: value,
       },
     }));
+    setTestStates((prev) => ({ ...prev, [slot]: { status: 'idle' } }));
+  };
+
+  const handleTestKey = async (slot: keyof ApiKeySettings['keys']) => {
+    const keyVal = draft.keys[slot].trim();
+    if (!keyVal) return;
+
+    setTestStates((prev) => ({ ...prev, [slot]: { status: 'testing' } }));
+    try {
+      const customModelId =
+        slot === 'gateway' ? undefined : draft.customModels[slot].trim() || undefined;
+      const res = await fetch('/api/test-key', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-phanerosis-api-key': keyVal,
+        },
+        body: JSON.stringify({ provider: slot, modelId: customModelId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setTestStates((prev) => ({
+          ...prev,
+          [slot]: { status: 'ok', text: `Verified (${data.modelUsed})` },
+        }));
+      } else {
+        setTestStates((prev) => ({
+          ...prev,
+          [slot]: {
+            status: 'error',
+            text: data.detail ? `${data.error} ${data.detail}` : data.error || 'Verification failed.',
+          },
+        }));
+      }
+    } catch {
+      setTestStates((prev) => ({
+        ...prev,
+        [slot]: { status: 'error', text: 'Network error while testing key.' },
+      }));
+    }
   };
 
   const updateCustomModel = (provider: ProviderId, value: string) => {
@@ -378,6 +424,37 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
                     >
                       {isShown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestKey(field.slot)}
+                      disabled={!isSet || testStates[field.slot]?.status === 'testing'}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-medium transition-colors disabled:opacity-45"
+                      style={{
+                        borderColor:
+                          testStates[field.slot]?.status === 'ok'
+                            ? 'var(--lang-aramaic)'
+                            : 'var(--border-subtle)',
+                        color:
+                          testStates[field.slot]?.status === 'ok'
+                            ? 'var(--lang-aramaic)'
+                            : 'var(--accent-gold)',
+                        backgroundColor: 'var(--bg-surface)',
+                      }}
+                      title={`Test ${field.label}`}
+                    >
+                      {testStates[field.slot]?.status === 'testing' ? (
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                      ) : testStates[field.slot]?.status === 'ok' ? (
+                        <Check className="h-3 w-3" />
+                      ) : null}
+                      <span>
+                        {testStates[field.slot]?.status === 'testing'
+                          ? 'Testing'
+                          : testStates[field.slot]?.status === 'ok'
+                            ? 'OK'
+                            : 'Test'}
+                      </span>
+                    </button>
                     {isSet && (
                       <button
                         type="button"
@@ -394,6 +471,19 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
                       </button>
                     )}
                   </div>
+                  {testStates[field.slot]?.text && (
+                    <p
+                      className="mt-1.5 font-mono text-[10px] leading-snug"
+                      style={{
+                        color:
+                          testStates[field.slot]?.status === 'ok'
+                            ? 'var(--lang-aramaic)'
+                            : '#e07a6f',
+                      }}
+                    >
+                      {testStates[field.slot]?.text}
+                    </p>
+                  )}
                   <p className="mt-1.5 text-[10px]" style={{ color: 'var(--text-muted)' }}>
                     Matches env var: <code>{field.envHint}</code>
                   </p>

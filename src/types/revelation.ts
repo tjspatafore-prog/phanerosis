@@ -103,7 +103,7 @@ export const MODEL_CATALOG: Record<ModelPresetId, ModelPresetMeta> = {
     label: 'Fable 5.2',
     provider: 'anthropic',
     providerLabel: 'Anthropic',
-    directModelId: 'claude-fable-5.2',
+    directModelId: 'claude-fable-5-2',
     gatewayModelId: 'anthropic/claude-fable-5.2',
     defaultReasoning: 'high',
     description:
@@ -189,6 +189,172 @@ export const RevelationOutputSchema = z.object({
   nextThreads: z.array(z.string()).length(3).describe('3 deeper follow-up revelation threads to explore next'),
 });
 export type RevelationOutput = z.infer<typeof RevelationOutputSchema>;
+
+/**
+ * Universal strict-JSON-schema-safe variant for OpenAI Responses strict mode,
+ * Anthropic native structured outputs, and Google Gemini responseSchema:
+ * - Every property is required (no `.optional()`)
+ * - Optional data uses `.nullable()`
+ * - No `.min()` / `.max()` / `.length()` / `.int()` constraints that trigger rejections
+ */
+export const RevelationLLMOutputSchema = z.object({
+  title: z.string().describe('Poetic, profound revelation title'),
+  subtitle: z.string().describe('Concise exegetical subtitle explaining the canonical bridge'),
+  epigraph: z.string().describe('Opening piercing question or line in Phanerosis voice'),
+  lens: DiscoveryLensSchema,
+  topicalThemes: z.array(z.string()).describe('1 to 5 topical themes woven into this revelation'),
+  categoricalThemes: z.array(z.string()).describe('1 to 5 categorical anchors from Scripture'),
+  languages: z.array(BiblicalLanguageSchema).describe('1 to 3 languages foregrounded: Hebrew, Greek, Aramaic'),
+  depthTier: DepthTierSchema,
+  summary: z.string().describe('2-3 sentence invitation summarizing the hidden connection'),
+  canonArc: z
+    .array(
+      z.object({
+        reference: z.string().describe('Exact Bible reference, e.g. Numbers 21:8-9'),
+        book: z.string().describe('Canonical book name, e.g. Numbers'),
+        text: z.string().describe('Accurate verbatim scripture quote'),
+        translation: z.string().describe('Translation used, e.g. KJV, ESV, or NASB'),
+        roleInWeave: z.string().describe('Short label describing how this verse links into the canonical revelation'),
+      })
+    )
+    .describe('5 to 10 chronological/canonical anchors spanning OT and NT for visualization'),
+  lexicon: z
+    .array(
+      z.object({
+        word: z.string().describe('Original Hebrew, Greek, or Aramaic script with vowel points where helpful'),
+        transliteration: z.string().describe('Readable phonetic transliteration'),
+        language: BiblicalLanguageSchema,
+        strongs: z.string().describe('Accurate Strongs number like H5175 or G5319, or "Root family" if uncertain'),
+        literalMeaning: z.string().describe('Concise literal definition'),
+        wordPicture: z.string().describe('Deep word-picture, root family, or Septuagint/Aramaic nuance invisible in English'),
+        keyOccurrences: z.array(z.string()).describe('1 to 6 scripture references showcasing this word across the canon'),
+      })
+    )
+    .describe('2 to 5 deep Hebrew, Greek, or Aramaic word pictures'),
+  movements: z
+    .array(
+      z.object({
+        number: z.number().describe('Sequential movement number starting at 1'),
+        heading: z.string().describe('Compelling, revealing heading summarizing this layer of discovery'),
+        narrative: z.string().describe('Multi-paragraph exegetical unveiling in Phanerosis voice — contemplative, piercing, scripture-rich'),
+        scriptures: z
+          .array(
+            z.object({
+              reference: z.string(),
+              quote: z.string(),
+            })
+          )
+          .describe('1 to 6 verbatim scripture quotes supporting this movement'),
+        originalLanguageSpotlight: z
+          .object({
+            word: z.string(),
+            transliteration: z.string(),
+            language: BiblicalLanguageSchema,
+            strongs: z.string().nullable().describe('Strongs number or null'),
+            insight: z.string(),
+          })
+          .nullable()
+          .describe('Optional focused original-language callout, or null'),
+        comparisonTable: z
+          .object({
+            title: z.string(),
+            leftHeader: z.string(),
+            rightHeader: z.string(),
+            rows: z
+              .array(
+                z.object({
+                  left: z.string(),
+                  right: z.string(),
+                })
+              )
+              .describe('2 to 10 side-by-side comparison rows'),
+          })
+          .nullable()
+          .describe('Optional shadow/substance or reversal comparison table, or null'),
+        progressionSteps: z
+          .array(z.string())
+          .nullable()
+          .describe('Optional ordered sequence of steps, or null'),
+        keyTakeaway: z.string().describe('One unforgettable distilled sentence'),
+      })
+    )
+    .describe('4 to 7 rich numbered unveiling movements'),
+  epistemicNote: z
+    .string()
+    .nullable()
+    .describe('Honest scholarly distinction between explicit citations, linguistic roots, and typological meditation, or null'),
+  phanerosisReflection: z.string().describe('Closing contemplative reflection in Phanerosis voice — intimate, reverent, beckoning encounter over mere biography'),
+  nextThreads: z.array(z.string()).describe('Exactly 3 deeper follow-up revelation threads to explore next'),
+});
+export type RevelationLLMOutput = z.infer<typeof RevelationLLMOutputSchema>;
+
+export function normalizeRevelationOutput(
+  raw: RevelationLLMOutput,
+  fallbackLens: DiscoveryLens
+): RevelationOutput {
+  const safeLens = DISCOVERY_LENSES.includes(raw.lens) ? raw.lens : fallbackLens;
+  const safeLanguages = raw.languages.length > 0 ? raw.languages.slice(0, 3) : (['Hebrew', 'Greek'] as BiblicalLanguage[]);
+  const safeTopical = raw.topicalThemes.filter(Boolean).slice(0, 5);
+  const safeCategorical = raw.categoricalThemes.filter(Boolean).slice(0, 5);
+
+  const normalizedMovements: UnveilingMovement[] = raw.movements.map((m, idx) => {
+    const cleanRows = m.comparisonTable?.rows?.filter((r) => r.left.trim() || r.right.trim()) ?? [];
+    const comparisonTable =
+      m.comparisonTable && cleanRows.length >= 2
+        ? {
+            title: m.comparisonTable.title,
+            leftHeader: m.comparisonTable.leftHeader,
+            rightHeader: m.comparisonTable.rightHeader,
+            rows: cleanRows,
+          }
+        : undefined;
+
+    const cleanSteps = m.progressionSteps?.filter((s) => s.trim().length > 0) ?? [];
+    const spotlight = m.originalLanguageSpotlight
+      ? {
+          word: m.originalLanguageSpotlight.word,
+          transliteration: m.originalLanguageSpotlight.transliteration,
+          language: m.originalLanguageSpotlight.language,
+          strongs: m.originalLanguageSpotlight.strongs ?? undefined,
+          insight: m.originalLanguageSpotlight.insight,
+        }
+      : undefined;
+
+    return {
+      number: idx + 1,
+      heading: m.heading,
+      narrative: m.narrative,
+      scriptures: m.scriptures,
+      originalLanguageSpotlight: spotlight,
+      comparisonTable,
+      progressionSteps: cleanSteps.length > 0 ? cleanSteps : undefined,
+      keyTakeaway: m.keyTakeaway,
+    };
+  });
+
+  const threads = raw.nextThreads.map((t) => t.trim()).filter(Boolean).slice(0, 3);
+  while (threads.length < 3) {
+    threads.push('Trace how this revelation echoes between Genesis and Revelation in the original languages.');
+  }
+
+  return {
+    title: raw.title,
+    subtitle: raw.subtitle,
+    epigraph: raw.epigraph,
+    lens: safeLens,
+    topicalThemes: safeTopical.length > 0 ? safeTopical : ['Christ'],
+    categoricalThemes: safeCategorical.length > 0 ? safeCategorical : ['Old Testament', 'New Testament'],
+    languages: safeLanguages,
+    depthTier: raw.depthTier,
+    summary: raw.summary,
+    canonArc: raw.canonArc,
+    lexicon: raw.lexicon,
+    movements: normalizedMovements,
+    epistemicNote: raw.epistemicNote?.trim() || undefined,
+    phanerosisReflection: raw.phanerosisReflection,
+    nextThreads: threads,
+  };
+}
 
 export interface Revelation extends RevelationOutput {
   id: string;
