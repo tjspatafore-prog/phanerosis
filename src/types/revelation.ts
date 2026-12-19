@@ -43,6 +43,76 @@ export const DEPTH_TIERS = ['Deep', 'Profound', 'Unsearchable'] as const;
 export const DepthTierSchema = z.enum(DEPTH_TIERS);
 export type DepthTier = z.infer<typeof DepthTierSchema>;
 
+export const PROVIDER_IDS = ['google', 'openai', 'anthropic'] as const;
+export type ProviderId = (typeof PROVIDER_IDS)[number];
+
+export const MODEL_PRESET_IDS = ['gemini-neon-high', 'gpt-astra-6.3', 'fable-5.2'] as const;
+export const ModelPresetIdSchema = z.enum(MODEL_PRESET_IDS);
+export type ModelPresetId = z.infer<typeof ModelPresetIdSchema>;
+
+export const REASONING_EFFORTS = ['medium', 'high', 'xhigh'] as const;
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+export const ROUTING_MODES = ['auto', 'direct', 'gateway'] as const;
+export const RoutingModeSchema = z.enum(ROUTING_MODES);
+export type RoutingMode = z.infer<typeof RoutingModeSchema>;
+
+export interface ModelPresetMeta {
+  id: ModelPresetId;
+  label: string;
+  provider: ProviderId;
+  providerLabel: string;
+  directModelId: string;
+  gatewayModelId: string;
+  defaultReasoning: ReasoningEffort;
+  description: string;
+  keyPlaceholder: string;
+  keyEnvHint: string;
+}
+
+export const MODEL_CATALOG: Record<ModelPresetId, ModelPresetMeta> = {
+  'gemini-neon-high': {
+    id: 'gemini-neon-high',
+    label: 'Gemini Neon High',
+    provider: 'google',
+    providerLabel: 'Google AI',
+    directModelId: 'gemini-4-neon',
+    gatewayModelId: 'google/gemini-4-neon',
+    defaultReasoning: 'high',
+    description:
+      'Google’s flagship multimodal reasoning model — swift, luminous synthesis across Hebrew & Greek roots.',
+    keyPlaceholder: 'AIza...',
+    keyEnvHint: 'GOOGLE_API_KEY / GEMINI_API_KEY',
+  },
+  'gpt-astra-6.3': {
+    id: 'gpt-astra-6.3',
+    label: 'GPT Astra 6.3',
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    directModelId: 'gpt-6.3-astra',
+    gatewayModelId: 'openai/gpt-6.3-astra',
+    defaultReasoning: 'high',
+    description:
+      'OpenAI’s frontier reasoning engine — deep structural precision for multi-book cross-reference webs.',
+    keyPlaceholder: 'sk-...',
+    keyEnvHint: 'OPENAI_API_KEY',
+  },
+  'fable-5.2': {
+    id: 'fable-5.2',
+    label: 'Fable 5.2',
+    provider: 'anthropic',
+    providerLabel: 'Anthropic',
+    directModelId: 'claude-fable-5.2',
+    gatewayModelId: 'anthropic/claude-fable-5.2',
+    defaultReasoning: 'high',
+    description:
+      'Anthropic’s poetic reasoning flagship — rich contemplative prose with deep textual fidelity.',
+    keyPlaceholder: 'sk-ant-...',
+    keyEnvHint: 'ANTHROPIC_API_KEY',
+  },
+};
+
 export const LexiconEntrySchema = z.object({
   word: z.string().describe('Original Hebrew, Greek, or Aramaic script with vowel points where helpful'),
   transliteration: z.string().describe('Readable phonetic transliteration'),
@@ -124,6 +194,7 @@ export interface Revelation extends RevelationOutput {
   id: string;
   isLiveGenerated?: boolean;
   createdAt?: string;
+  modelLabel?: string;
 }
 
 export const LENS_META: Record<
@@ -157,5 +228,8 @@ export interface DiscoveryRequest {
   selectedCategories?: string[];
   languages?: BiblicalLanguage[];
   translation?: BibleTranslation;
-  depthMode?: 'standard' | 'deep';
+  modelPreset?: ModelPresetId;
+  reasoningEffort?: ReasoningEffort;
+  customModelId?: string;
+  routingMode?: RoutingMode;
 }

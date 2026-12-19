@@ -203,7 +203,7 @@ export function RevelationDetail({
               }}
             >
               <Sparkles className="h-3 w-3" />
-              Live Unveiling
+              {revelation.modelLabel ? `Live · ${revelation.modelLabel}` : 'Live Unveiling'}
             </span>
           )}
         </div>

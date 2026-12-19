@@ -1,6 +1,6 @@
 # PHANEROSIS (φανέρωσις)
 
-**A Biblical Revelation Discoverer** built with Next.js, TypeScript, Tailwind CSS v4, the **Vercel AI SDK**, and **Vercel AI Gateway**.
+**A Biblical Revelation Discoverer** built with Next.js, TypeScript, Tailwind CSS v4, the **Vercel AI SDK**, and **Bring-Your-Own-Key (BYOK)** + **Vercel AI Gateway** routing.
 
 > *“It is the glory of God to conceal a thing: but the honour of kings is to search out a matter.”* — **Proverbs 25:2**
 
@@ -10,8 +10,8 @@ PHANEROSIS uncovers deep, overlooked spiritual truths using **Bible Scripture al
 
 ## What’s Inside
 
-### 1. The Curated Vault (9 Deeply Woven Revelations)
-Ready immediately with zero API setup required:
+### 1. The Curated Vault (9 Full-Depth Revelations)
+Available immediately with zero API setup:
 - **The Likeness Without the Venom** — The Bronze Serpent, Rejected Bread, Lifted Banner & Restored Face
 - **The Untranslated Signature** — *Bereshit*, the Silent Aleph-Tav (`אֵת`) & the Pierced Firstborn
 - **Covered Inside and Out** — *Kaphar* (Pitch & Atonement) and the Only Two Arks (`tebah`) in Scripture
@@ -27,17 +27,19 @@ Ready immediately with zero API setup required:
 - **Categorical Themes:** People, Places, Old Testament, The Law, The Prophets, The Writings, New Testament, Gospels & Epistles
 - **Multi-Connection Weaves:** Full-canon tapestries linking 5–11 passages across millennia
 
-### 3. Interactive Visual Tools
-- **66-Book Canon Cross-Reference Arc Visualizer (SVG):** Luminous Bézier arcs mapping every scripture anchor from Genesis to Revelation with Testament & division color-coding.
-- **Original-Language Word-Picture Cards:** Right-to-left Hebrew & Aramaic rendering, Greek typography, transliterations, Strong's references, and occurrence pills.
-- **Side-by-Side Comparison & Reversal Tables** (Shadow vs. Substance, Eden vs. Calvary, First Adam vs. Last Adam).
-- **Sanctuary Night & Vellum Parchment Themes**, **My Unveiled** local vault (`localStorage`), **Markdown Study Export**, and clean **Print** styling.
-
-### 4. Live AI Revelation Engine (`POST /api/discover`)
-Generates fresh, structured revelations on demand in **Phanerosis’ voice** using `generateText` + `Output.object()` from the Vercel AI SDK routed through **Vercel AI Gateway**:
-- **Standard mode:** `google/gemini-3.8-flash` (fallback: `google/gemini-2.5-pro`)
-- **Deepest mode:** `google/gemini-4-neon` (fallback: `google/gemini-3.8-flash`, `google/gemini-2.5-pro`)
+### 3. Live AI Revelation Engine — Three Frontier Models + BYOK Settings
+Click **API Keys** in the header (or inside **Live Engine**) to paste keys OR upload a `.env`, `.txt`, or `.json` file (parsed **100% locally in your browser**, stored only in `localStorage`, and sent per-request over HTTPS without ever saving or logging on the server):
+- **Gemini Neon High** (`Google AI`) — `gemini-4-neon` / `google/gemini-4-neon`
+- **GPT Astra 6.3** (`OpenAI`) — `gpt-6.3-astra` / `openai/gpt-6.3-astra`
+- **Fable 5.2** (`Anthropic`) — `claude-fable-5.2` / `anthropic/claude-fable-5.2`
+- **Reasoning Effort:** `Medium`, `High` (default), or `XHigh`
+- **Optional Vercel AI Gateway:** Automatically authenticates on Vercel via `VERCEL_OIDC_TOKEN` or accepts a personal `AI_GATEWAY_API_KEY`.
 - Emits low-cardinality Vercel Custom Metrics (`phanerosis.discovery.requests`, `phanerosis.discovery.duration_ms`) via `@vercel/functions`.
+
+### 4. Interactive Visual Tools
+- **66-Book Canon Cross-Reference Arc Visualizer (SVG):** Luminous Bézier arcs mapping every scripture anchor from Genesis to Revelation.
+- **Hebrew / Greek / Aramaic Word-Picture Cards** with RTL script rendering, transliteration, Strong's numbers, and cross-reference occurrences.
+- **Side-by-Side Comparison & Mirror Reversal Tables**, **Sanctuary Night / Vellum Parchment** themes, **My Unveiled** local library, **Markdown Study Export**, and clean **Print** styling.
 
 ---
 
@@ -45,24 +47,12 @@ Generates fresh, structured revelations on demand in **Phanerosis’ voice** usi
 
 ```bash
 npm install
-cp .env.example .env.local
-# Add AI_GATEWAY_API_KEY in .env.local for the Live AI Engine
-# (The Curated Vault works fully even without an API key!)
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000](http://localhost:3000), click **API Keys** to add or upload your Google, OpenAI, or Anthropic keys, and start unveiling.
 
 ---
 
-## Push to GitHub & Deploy to Vercel
-
-1. Create a new empty repository on GitHub (e.g., `phanerosis`).
-2. Push this project:
-   ```bash
-   git remote add origin https://github.com/tjspatafore-prog/phanerosis.git
-   git push -u origin main
-   ```
-3. Import `tjspatafore-prog/phanerosis` in Vercel and click **Deploy**.
-   - **Zero extra provider keys needed on Vercel!** Vercel AI Gateway authenticates automatically via `VERCEL_OIDC_TOKEN`.
-   - Optionally set `AI_GATEWAY_MODEL` in Vercel Environment Variables to override the default model.
+## Vercel Deployment
+Import `tjspatafore-prog/phanerosis` in Vercel and deploy—every push to `main` redeploys automatically. Users can supply their own keys in the **API Keys** modal, or you can rely on Vercel AI Gateway's automatic `VERCEL_OIDC_TOKEN`.

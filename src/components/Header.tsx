@@ -1,6 +1,6 @@
 'use client';
 
-import { Bookmark, BookOpen, Compass, HelpCircle, Moon, Sparkles, Sun } from 'lucide-react';
+import { Bookmark, BookOpen, Compass, HelpCircle, KeyRound, Moon, Sparkles, Sun } from 'lucide-react';
 
 export type AppView = 'vault' | 'engine' | 'saved' | 'detail';
 
@@ -11,6 +11,8 @@ interface HeaderProps {
   theme: 'sanctuary' | 'parchment';
   onToggleTheme: () => void;
   onOpenPhilosophy: () => void;
+  onOpenSettings: () => void;
+  configuredKeyCount: number;
 }
 
 export function Header({
@@ -20,6 +22,8 @@ export function Header({
   theme,
   onToggleTheme,
   onOpenPhilosophy,
+  onOpenSettings,
+  configuredKeyCount,
 }: HeaderProps) {
   const navItems: Array<{
     id: 'vault' | 'engine' | 'saved';
@@ -125,6 +129,28 @@ export function Header({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          <button
+            onClick={onOpenSettings}
+            className="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
+            style={{
+              borderColor: configuredKeyCount > 0 ? 'var(--border-strong)' : 'var(--border-muted)',
+              backgroundColor: configuredKeyCount > 0 ? 'var(--accent-gold-soft)' : 'var(--bg-surface)',
+              color: configuredKeyCount > 0 ? 'var(--accent-gold)' : 'var(--text-secondary)',
+            }}
+            title="Manage API Keys & Models"
+          >
+            <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+            <span className="hidden sm:inline">
+              {configuredKeyCount > 0 ? `Keys (${configuredKeyCount})` : 'API Keys'}
+            </span>
+            {configuredKeyCount > 0 && (
+              <span
+                className="h-1.5 w-1.5 rounded-full sm:hidden"
+                style={{ backgroundColor: 'var(--lang-aramaic)' }}
+              />
+            )}
+          </button>
+
           <button
             onClick={onOpenPhilosophy}
             className="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:opacity-100"

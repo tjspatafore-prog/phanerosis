@@ -3,11 +3,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CURATED_REVELATIONS } from '@/data/revelations';
 import type { DiscoveryLens, Revelation } from '@/types/revelation';
+import {
+  DEFAULT_API_SETTINGS,
+  countConfiguredProviderKeys,
+  loadApiSettings,
+  saveApiSettings,
+  type ApiKeySettings,
+} from '@/lib/key-store';
 import { Header, type AppView } from '@/components/Header';
 import { VaultExplorer } from '@/components/VaultExplorer';
 import { DiscoveryEngine } from '@/components/DiscoveryEngine';
 import { RevelationDetail } from '@/components/RevelationDetail';
 import { PhilosophyModal } from '@/components/PhilosophyModal';
+import { SettingsModal } from '@/components/SettingsModal';
 
 const STORAGE_SAVED_KEY = 'phanerosis_saved_revelations_v1';
 const STORAGE_THEME_KEY = 'phanerosis_theme_v1';
@@ -19,6 +27,8 @@ export default function HomePage() {
   const [savedRevelations, setSavedRevelations] = useState<Revelation[]>([]);
   const [theme, setTheme] = useState<'sanctuary' | 'parchment'>('sanctuary');
   const [philosophyOpen, setPhilosophyOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [apiSettings, setApiSettings] = useState<ApiKeySettings>(DEFAULT_API_SETTINGS);
 
   const [enginePresetLens, setEnginePresetLens] = useState<DiscoveryLens>('multi-connection');
   const [enginePresetQuery, setEnginePresetQuery] = useState('');
@@ -38,6 +48,8 @@ export default function HomePage() {
           setSavedRevelations(parsed);
         }
       }
+
+      setApiSettings(loadApiSettings());
     } catch {
       // Ignore storage access errors
     }
@@ -50,6 +62,11 @@ export default function HomePage() {
     } catch {
       // Ignore quota errors
     }
+  };
+
+  const handleSaveApiSettings = (next: ApiKeySettings) => {
+    setApiSettings(next);
+    saveApiSettings(next);
   };
 
   const toggleTheme = () => {
@@ -66,6 +83,11 @@ export default function HomePage() {
   const savedIds = useMemo(
     () => new Set(savedRevelations.map((r) => r.id)),
     [savedRevelations]
+  );
+
+  const configuredKeyCount = useMemo(
+    () => countConfiguredProviderKeys(apiSettings),
+    [apiSettings]
   );
 
   const handleToggleSave = (rev: Revelation) => {
@@ -104,7 +126,6 @@ export default function HomePage() {
   };
 
   const handleDiscovered = (rev: Revelation) => {
-    // Automatically store live discoveries in "My Unveiled" so users never lose them
     if (!savedIds.has(rev.id)) {
       persistSaved([rev, ...savedRevelations]);
     }
@@ -123,6 +144,8 @@ export default function HomePage() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenPhilosophy={() => setPhilosophyOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        configuredKeyCount={configuredKeyCount}
       />
 
       <main className="flex-1">
@@ -154,6 +177,8 @@ export default function HomePage() {
           <DiscoveryEngine
             initialLens={enginePresetLens}
             initialQuery={enginePresetQuery}
+            apiSettings={apiSettings}
+            onOpenSettings={() => setSettingsOpen(true)}
             onDiscovered={handleDiscovered}
           />
         )}
@@ -192,6 +217,13 @@ export default function HomePage() {
       <PhilosophyModal
         isOpen={philosophyOpen}
         onClose={() => setPhilosophyOpen(false)}
+      />
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={apiSettings}
+        onSave={handleSaveApiSettings}
       />
     </div>
   );
