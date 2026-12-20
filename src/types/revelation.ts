@@ -127,7 +127,7 @@ export type LexiconEntry = z.infer<typeof LexiconEntrySchema>;
 export const ScriptureAnchorSchema = z.object({
   reference: z.string().describe('Exact Bible reference, e.g. Numbers 21:8-9'),
   book: z.string().describe('Canonical book name, e.g. Numbers'),
-  text: z.string().describe('Accurate verbatim scripture quote'),
+  text: z.string().describe('Brief key scripture phrase or clause (8-20 words max) with faithful wording'),
   translation: z.string().describe('Translation used, e.g. KJV, ESV, or NASB'),
   roleInWeave: z.string().describe('Short label describing how this verse links into the canonical revelation'),
 });
@@ -212,7 +212,7 @@ export const RevelationLLMOutputSchema = z.object({
       z.object({
         reference: z.string().describe('Exact Bible reference, e.g. Numbers 21:8-9'),
         book: z.string().describe('Canonical book name, e.g. Numbers'),
-        text: z.string().describe('Accurate verbatim scripture quote'),
+        text: z.string().describe('Brief key scripture phrase or clause (8-20 words max) with faithful wording'),
         translation: z.string().describe('Translation used, e.g. KJV, ESV, or NASB'),
         roleInWeave: z.string().describe('Short label describing how this verse links into the canonical revelation'),
       })
@@ -244,7 +244,7 @@ export const RevelationLLMOutputSchema = z.object({
               quote: z.string(),
             })
           )
-          .describe('1 to 6 verbatim scripture quotes supporting this movement'),
+          .describe('1 to 4 focused scripture references with concise key-clause excerpts (under 20 words each)'),
         originalLanguageSpotlight: z
           .object({
             word: z.string(),

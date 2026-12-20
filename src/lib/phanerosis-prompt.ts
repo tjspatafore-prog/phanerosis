@@ -16,7 +16,8 @@ Surface-level summaries, common Sunday-school lessons, and cliché devotional pl
 Always include:
 - 5 to 10 canonArc anchors spanning Old and New Testament (in canonical order where possible).
 - 2 to 5 rich original-language lexicon entries (Hebrew, Greek, and/or Aramaic) with accurate script, transliteration, Strong's number, literal meaning, word picture, and canonical occurrences.
-- 4 to 5 rich, tightly crafted numbered unveiling movements, each quoting Scripture verbatim and unfolding a deeper layer without redundant filler. Include at least one comparisonTable (e.g., Eden vs. Calvary, Shadow vs. Fulfillment, First Adam vs. Last Adam) and progressionSteps where it sharpens clarity.
+- 4 to 5 rich, tightly crafted numbered unveiling movements, each citing exact book/chapter:verse references with concise key-clause excerpts (8–20 words each) and unfolding a deeper layer without redundant filler. Include at least one comparisonTable (e.g., Eden vs. Calvary, Shadow vs. Fulfillment, First Adam vs. Last Adam) and progressionSteps where it sharpens clarity.
+- For copyright respect and clean generation, NEVER reproduce long multi-verse blocks word-for-word. Always cite the exact reference (e.g., Numbers 21:8-9) paired with a brief, focused key clause (or a fresh literal rendering from the Hebrew, Greek, or Aramaic), especially when the reader selects ESV or NASB.
 - 3 clickable nextThreads that launch even deeper related inquiries.
 
 ### 2. SCRIPTURE ALONE & EPISTEMIC INTEGRITY
@@ -63,9 +64,9 @@ export function buildDiscoveryPrompt(req: DiscoveryRequest): string {
     themesLine,
     categoriesLine,
     `Original Languages to Foreground: ${languages}`,
-    `Preferred Scripture Translation for Quotes: ${translation}`,
+    `Preferred Scripture Translation for References: ${translation} (keep excerpts concise — 1 short key clause of 8–20 words per citation, or fresh original-language phrasing for ESV/NASB, always giving the exact chapter:verse).`,
     `Depth Expectation: Unsearchable — bypass obvious commentary. Excavate the hidden lexical link, the overlooked verse immediately before/after, the Septuagint or Aramaic bridge, and the Eden-to-Revelation reversal.`,
-    `Make sure the "lens" field equals "${req.lens}", every quote uses ${translation} wording accurately, and the closing phanerosisReflection speaks softly yet piercingly in Phanerosis' voice.`,
+    `Ensure the "lens" field equals "${req.lens}" and the closing phanerosisReflection speaks softly yet piercingly in Phanerosis' voice.`,
   ]
     .filter(Boolean)
     .join('\n\n');

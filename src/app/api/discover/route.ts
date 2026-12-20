@@ -228,6 +228,19 @@ function classifyError(
     };
   }
 
+  if (
+    lower.includes('content-filter') ||
+    lower.includes('recitation') ||
+    lower.includes('safety') ||
+    lower.includes('prohibited_content')
+  ) {
+    return {
+      code: 'CONTENT_FILTER',
+      error:
+        'The provider’s content or recitation filter paused this response. Try switching Translation to KJV, choosing Fable 5.2 or GPT Astra 6.3, or slightly rephrasing your prompt.',
+    };
+  }
+
   return {
     code: 'DISCOVERY_ERROR',
     error: 'Unable to complete this revelation unveiling. See diagnostic detail below.',
@@ -378,7 +391,22 @@ export async function POST(req: Request) {
     }
   }
 
-  const providerOpts = gatewayOptions ? { gateway: gatewayOptions } : undefined;
+  const providerOpts: Record<string, unknown> = {};
+  if (gatewayOptions) {
+    providerOpts.gateway = gatewayOptions;
+  }
+  if (preset.provider === 'google') {
+    // Reduce false-positive safety blocks on scholarly biblical/theological terminology
+    providerOpts.google = {
+      safetySettings: [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+      ],
+    };
+  }
+  const hasProviderOpts = Object.keys(providerOpts).length > 0;
   const userPrompt = buildDiscoveryPrompt(input);
   const encoder = new TextEncoder();
 
@@ -416,6 +444,7 @@ export async function POST(req: Request) {
         let usedModelId: string | undefined;
         let capturedStreamError: unknown = null;
         let primaryFinishReason: string | undefined;
+        let primaryRawFinishReason: string | undefined;
         let primaryTotalTokens: number | undefined;
         let lastProgressSig = '';
         let lastProgressAt = 0;
@@ -429,7 +458,7 @@ export async function POST(req: Request) {
             output: Output.object({
               schema: RevelationLLMOutputSchema,
             }),
-            providerOptions: providerOpts,
+            providerOptions: hasProviderOpts ? (providerOpts as Parameters<typeof streamText>[0]['providerOptions']) : undefined,
             onError({ error }) {
               capturedStreamError = error;
             },
@@ -467,6 +496,11 @@ export async function POST(req: Request) {
               primaryFinishReason = await result.finishReason;
               const usage = await result.usage;
               primaryTotalTokens = usage?.totalTokens;
+              const meta = await result.providerMetadata;
+              const googleMeta = meta?.google as Record<string, unknown> | undefined;
+              if (typeof googleMeta?.finishReason === 'string') {
+                primaryRawFinishReason = googleMeta.finishReason;
+              }
             } catch {
               // Ignore metadata read errors if stream errored early
             }
@@ -476,12 +510,22 @@ export async function POST(req: Request) {
             throw capturedStreamError;
           }
 
+          if (primaryFinishReason === 'content-filter') {
+            throw new Error(
+              `No object generated: content-filter (${primaryRawFinishReason ?? 'unspecified'})`
+            );
+          }
+
           rawOutput = await result.output;
           const respMeta = await result.response;
           usedModelId = respMeta.modelId;
         } catch (primaryErr) {
           const extracted = extractErrorDetails(primaryErr);
-          if (!isStructuredOutputFailure(extracted.name, extracted.message)) {
+          const wasContentFiltered =
+            primaryFinishReason === 'content-filter' ||
+            extracted.message.toLowerCase().includes('content-filter');
+
+          if (!wasContentFiltered && !isStructuredOutputFailure(extracted.name, extracted.message)) {
             throw primaryErr;
           }
 
@@ -493,7 +537,9 @@ export async function POST(req: Request) {
             path: pathForMetric,
             name: extracted.name,
             finishReason: primaryFinishReason,
+            rawFinishReason: primaryRawFinishReason,
             totalTokens: primaryTotalTokens,
+            wasContentFiltered,
             fallbackReasoning,
             message: sanitizeErrorDetail(extracted.message, secretsToScrub),
           });
@@ -502,21 +548,34 @@ export async function POST(req: Request) {
             type: 'status',
             stage: 'fallback',
             elapsedSec: elapsedSec(),
-            message: 'Refining structure via direct JSON unveiling…',
+            message: wasContentFiltered
+              ? 'Re-framing with concise original-language citations…'
+              : 'Refining structure via direct JSON unveiling…',
           });
+
+          const recitationSafeNote = wasContentFiltered
+            ? '\n\nIMPORTANT: Do NOT reproduce long verbatim Bible verses; instead cite exact book/chapter:verse references accompanied by brief 6-to-12-word key phrases or your own fresh translation from the Hebrew, Greek, or Aramaic.'
+            : '';
 
           const fallbackResult = await generateText({
             model: activeModel,
-            system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}`,
-            prompt: userPrompt,
+            system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}${recitationSafeNote}`,
+            prompt: `${userPrompt}${recitationSafeNote}`,
             reasoning: fallbackReasoning,
-            providerOptions: providerOpts,
+            providerOptions: hasProviderOpts ? (providerOpts as Parameters<typeof generateText>[0]['providerOptions']) : undefined,
           });
 
           const trimmedFallback = fallbackResult.text.trim();
           if (!trimmedFallback) {
+            const fbGoogleMeta = fallbackResult.providerMetadata?.google as
+              | Record<string, unknown>
+              | undefined;
+            const fbRaw =
+              typeof fbGoogleMeta?.finishReason === 'string'
+                ? `, raw: ${fbGoogleMeta.finishReason}`
+                : '';
             throw new Error(
-              `Model returned empty text (finishReason: ${fallbackResult.finishReason ?? 'unknown'})`
+              `Model returned empty text (finishReason: ${fallbackResult.finishReason ?? 'unknown'}${fbRaw})`
             );
           }
 
