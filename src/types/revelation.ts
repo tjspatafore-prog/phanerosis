@@ -50,7 +50,7 @@ export const MODEL_PRESET_IDS = ['gemini-neon-high', 'gpt-astra-6.3', 'fable-5.2
 export const ModelPresetIdSchema = z.enum(MODEL_PRESET_IDS);
 export type ModelPresetId = z.infer<typeof ModelPresetIdSchema>;
 
-export const REASONING_EFFORTS = ['medium', 'high', 'xhigh'] as const;
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 

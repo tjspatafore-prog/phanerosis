@@ -552,7 +552,13 @@ export function SettingsModal({ isOpen, onClose, settings, onSave }: SettingsMod
               >
                 {REASONING_EFFORTS.map((r) => (
                   <option key={r} value={r}>
-                    {r === 'medium' ? 'Medium (Balanced)' : r === 'high' ? 'High (Recommended)' : 'XHigh (Maximum Depth)'}
+                    {r === 'low'
+                      ? 'Low (Fastest)'
+                      : r === 'medium'
+                        ? 'Medium (Balanced)'
+                        : r === 'high'
+                          ? 'High (Recommended)'
+                          : 'XHigh (Maximum Depth)'}
                   </option>
                 ))}
               </select>

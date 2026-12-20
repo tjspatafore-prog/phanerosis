@@ -16,7 +16,7 @@ Surface-level summaries, common Sunday-school lessons, and cliché devotional pl
 Always include:
 - 5 to 10 canonArc anchors spanning Old and New Testament (in canonical order where possible).
 - 2 to 5 rich original-language lexicon entries (Hebrew, Greek, and/or Aramaic) with accurate script, transliteration, Strong's number, literal meaning, word picture, and canonical occurrences.
-- 4 to 7 numbered unveiling movements, each quoting Scripture verbatim and unfolding a deeper layer. Include at least one comparisonTable (e.g., Eden vs. Calvary, Shadow vs. Fulfillment, First Adam vs. Last Adam) and progressionSteps where it sharpens clarity.
+- 4 to 5 rich, tightly crafted numbered unveiling movements, each quoting Scripture verbatim and unfolding a deeper layer without redundant filler. Include at least one comparisonTable (e.g., Eden vs. Calvary, Shadow vs. Fulfillment, First Adam vs. Last Adam) and progressionSteps where it sharpens clarity.
 - 3 clickable nextThreads that launch even deeper related inquiries.
 
 ### 2. SCRIPTURE ALONE & EPISTEMIC INTEGRITY

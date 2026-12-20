@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createGateway, generateText, Output } from 'ai';
+import { createGateway, generateText, Output, streamText } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -20,7 +20,8 @@ import {
 } from '@/types/revelation';
 import { buildDiscoveryPrompt, PHANEROSIS_SYSTEM_PROMPT } from '@/lib/phanerosis-prompt';
 
-export const maxDuration = 60;
+// Vercel Fluid Compute supports 300s on all plans including Hobby
+export const maxDuration = 300;
 
 const DiscoverRequestSchema = z.object({
   lens: DiscoveryLensSchema,
@@ -82,7 +83,6 @@ function extractErrorDetails(err: unknown): { message: string; statusCode?: numb
   const obj = err as Record<string, unknown>;
   const name = typeof obj.name === 'string' ? obj.name : 'Error';
 
-  // Unwrap AI SDK RetryError -> lastError
   if (obj.lastError && typeof obj.lastError === 'object') {
     const inner = extractErrorDetails(obj.lastError);
     if (inner.message) {
@@ -129,7 +129,6 @@ function sanitizeErrorDetail(raw: string, secrets: string[]): string {
       clean = clean.split(secret).join('[REDACTED]');
     }
   }
-  // Scrub common key prefixes defensively
   clean = clean
     .replace(/\b(sk-ant-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
     .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
@@ -155,6 +154,84 @@ function isStructuredOutputFailure(name: string, message: string): boolean {
     lowerMsg.includes('no object generated') ||
     lowerMsg.includes('did not match schema')
   );
+}
+
+function classifyError(
+  statusCode: number | undefined,
+  sanitizedDetail: string
+): { code: string; error: string; setupHint?: string } {
+  const lower = sanitizedDetail.toLowerCase();
+
+  if (
+    statusCode === 401 ||
+    lower.includes('invalid api key') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid x-api-key') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('unauthorized')
+  ) {
+    return {
+      code: 'KEY_REQUIRED',
+      error: 'The provider rejected the API key. Double-check your key in API Keys settings.',
+      setupHint: 'Verify there are no extra spaces or expired credentials for the selected model.',
+    };
+  }
+
+  if (
+    statusCode === 402 ||
+    lower.includes('credit') ||
+    lower.includes('budget') ||
+    lower.includes('quota') ||
+    lower.includes('billing') ||
+    lower.includes('insufficient')
+  ) {
+    return {
+      code: 'GATEWAY_BUDGET',
+      error: 'The API account reported a quota, credit, or billing limit for this model.',
+    };
+  }
+
+  if (
+    statusCode === 404 ||
+    (lower.includes('model') &&
+      (lower.includes('not found') ||
+        lower.includes('does not exist') ||
+        lower.includes('not_found') ||
+        lower.includes('not supported') ||
+        lower.includes('access')))
+  ) {
+    return {
+      code: 'MODEL_ACCESS',
+      error:
+        'Your key does not currently have access to that exact model ID. You can test your key or enter a custom model ID under Advanced in API Keys settings.',
+    };
+  }
+
+  if (statusCode === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
+    return {
+      code: 'RATE_LIMITED',
+      error: 'Rate limit reached for this provider right now. Pause a moment and try again.',
+    };
+  }
+
+  if (
+    statusCode === 504 ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted')
+  ) {
+    return {
+      code: 'TIMEOUT',
+      error:
+        'The request took longer than expected. Try switching Reasoning Effort to Low or Medium and running again.',
+    };
+  }
+
+  return {
+    code: 'DISCOVERY_ERROR',
+    error: 'Unable to complete this revelation unveiling. See diagnostic detail below.',
+  };
 }
 
 function extractJsonObject(text: string): unknown {
@@ -203,312 +280,316 @@ const RAW_JSON_SHAPE_HINT = `Return ONLY a single valid JSON object (no markdown
 
 export async function POST(req: Request) {
   const startedAt = performance.now();
-  let lensForMetric = 'unknown';
-  let modelIdForMetric = 'gemini-neon-high';
-  let resolvedModelForLog = 'unknown';
-  let pathForMetric: 'direct' | 'gateway' | 'unconfigured' = 'unconfigured';
-  const secretsToScrub: string[] = [];
 
+  let rawBody: unknown;
   try {
-    let rawBody: unknown;
-    try {
-      rawBody = await req.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
-    }
+    rawBody = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+  }
 
-    const parsed = DiscoverRequestSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return NextResponse.json(
-        {
-          error: parsed.error.issues[0]?.message ?? 'Invalid discovery parameters.',
-          issues: parsed.error.issues,
-        },
-        { status: 400 }
-      );
-    }
-
-    const input = parsed.data;
-    lensForMetric = input.lens;
-    const preset = MODEL_CATALOG[input.modelPreset ?? 'gemini-neon-high'];
-    modelIdForMetric = preset.id;
-    const reasoningEffort = input.reasoningEffort ?? preset.defaultReasoning;
-    const routingMode = input.routingMode ?? 'auto';
-    const customModel = input.customModelId?.trim() || '';
-
-    const headerProviderKey = req.headers.get('x-phanerosis-api-key')?.trim() || '';
-    const headerGatewayKey = req.headers.get('x-phanerosis-gateway-key')?.trim() || '';
-    if (headerProviderKey) secretsToScrub.push(headerProviderKey);
-    if (headerGatewayKey) secretsToScrub.push(headerGatewayKey);
-
-    const providerKey = headerProviderKey || getServerProviderKey(preset.provider);
-    const gatewayToken = headerGatewayKey || getServerGatewayToken();
-    if (providerKey) secretsToScrub.push(providerKey);
-    if (gatewayToken) secretsToScrub.push(gatewayToken);
-
-    const useDirect =
-      routingMode === 'direct'
-        ? Boolean(providerKey)
-        : routingMode === 'auto' && Boolean(providerKey);
-
-    const useGateway = !useDirect && routingMode !== 'direct' && Boolean(gatewayToken);
-
-    if (!useDirect && !useGateway) {
-      metric('phanerosis.discovery.requests', 1, {
-        outcome: 'unconfigured',
-        lens: lensForMetric,
-        model: modelIdForMetric,
-        path: 'unconfigured',
-      });
-      return NextResponse.json(
-        {
-          code: 'KEY_REQUIRED',
-          provider: preset.provider,
-          providerLabel: preset.providerLabel,
-          modelLabel: preset.label,
-          error: `Add your ${preset.providerLabel} API key to run ${preset.label}.`,
-          setupHint: `Click "API Keys" to paste your ${preset.providerLabel} key (or upload a .env / .json keys file). Your keys remain privately inside your browser's localStorage. Alternatively, connect a Vercel AI Gateway key.`,
-        },
-        { status: 503 }
-      );
-    }
-
-    const userPrompt = buildDiscoveryPrompt(input);
-
-    let activeModel: Parameters<typeof generateText>[0]['model'];
-    let gatewayOptions:
-      | {
-          tags: string[];
-          byok?: Record<string, Array<{ apiKey: string }>>;
-        }
-      | undefined;
-
-    if (useDirect) {
-      pathForMetric = 'direct';
-      resolvedModelForLog = customModel || preset.directModelId;
-      activeModel = createDirectModel(preset.provider, providerKey, resolvedModelForLog);
-    } else {
-      pathForMetric = 'gateway';
-      resolvedModelForLog = customModel
-        ? customModel.includes('/')
-          ? customModel
-          : `${preset.provider}/${customModel}`
-        : preset.gatewayModelId;
-
-      activeModel = headerGatewayKey
-        ? createGateway({ apiKey: headerGatewayKey })(resolvedModelForLog)
-        : resolvedModelForLog;
-
-      gatewayOptions = {
-        tags: ['phanerosis', `lens:${input.lens}`, `model:${preset.id}`],
-      };
-
-      if (providerKey) {
-        gatewayOptions.byok = {
-          [preset.provider]: [{ apiKey: providerKey }],
-        };
-      }
-    }
-
-    const providerOpts = gatewayOptions ? { gateway: gatewayOptions } : undefined;
-    let rawOutput: RevelationLLMOutput | undefined;
-    let usedModelId: string | undefined;
-
-    try {
-      const result = await generateText({
-        model: activeModel,
-        system: PHANEROSIS_SYSTEM_PROMPT,
-        prompt: userPrompt,
-        reasoning: reasoningEffort,
-        maxOutputTokens: 16384,
-        output: Output.object({
-          schema: RevelationLLMOutputSchema,
-        }),
-        providerOptions: providerOpts,
-      });
-      rawOutput = result.output;
-      usedModelId = result.response.modelId;
-    } catch (primaryErr) {
-      const extracted = extractErrorDetails(primaryErr);
-      if (!isStructuredOutputFailure(extracted.name, extracted.message)) {
-        throw primaryErr;
-      }
-
-      console.warn('[phanerosis/discover] structured output fallback triggered', {
-        model: resolvedModelForLog,
-        path: pathForMetric,
-        name: extracted.name,
-        message: sanitizeErrorDetail(extracted.message, secretsToScrub),
-      });
-
-      // Fallback: raw JSON text generation + manual extraction & validation
-      const fallbackResult = await generateText({
-        model: activeModel,
-        system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}`,
-        prompt: userPrompt,
-        reasoning: reasoningEffort,
-        maxOutputTokens: 16384,
-        providerOptions: providerOpts,
-      });
-
-      const parsedJson = extractJsonObject(fallbackResult.text);
-      const validated = RevelationLLMOutputSchema.safeParse(parsedJson);
-      if (!validated.success) {
-        throw new Error(
-          `Structured JSON validation failed: ${validated.error.issues[0]?.path.join('.')} ${validated.error.issues[0]?.message ?? ''}`
-        );
-      }
-      rawOutput = validated.data;
-      usedModelId = fallbackResult.response.modelId;
-    }
-
-    if (!rawOutput) {
-      throw new Error('The revelation engine returned an empty structured response.');
-    }
-
-    const normalized = normalizeRevelationOutput(rawOutput, input.lens);
-
-    const revelation: Revelation = {
-      ...normalized,
-      id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      isLiveGenerated: true,
-      createdAt: new Date().toISOString(),
-      modelLabel: `${preset.label} (${reasoningEffort})`,
-    };
-
-    metric('phanerosis.discovery.requests', 1, {
-      outcome: 'success',
-      lens: lensForMetric,
-      model: modelIdForMetric,
-      path: pathForMetric,
-    });
-    metric('phanerosis.discovery.duration_ms', Math.round(performance.now() - startedAt), {
-      lens: lensForMetric,
-      model: modelIdForMetric,
-    });
-
-    return NextResponse.json({
-      revelation,
-      modelUsed: usedModelId ?? resolvedModelForLog,
-      routePath: pathForMetric,
-    });
-  } catch (err) {
-    metric('phanerosis.discovery.requests', 1, {
-      outcome: 'error',
-      lens: lensForMetric,
-      model: modelIdForMetric,
-      path: pathForMetric,
-    });
-    metric('phanerosis.discovery.duration_ms', Math.round(performance.now() - startedAt), {
-      lens: lensForMetric,
-      model: modelIdForMetric,
-    });
-
-    const { message, statusCode, name } = extractErrorDetails(err);
-    const sanitizedDetail = sanitizeErrorDetail(message, secretsToScrub);
-    const lower = sanitizedDetail.toLowerCase();
-
-    console.error('[phanerosis/discover]', {
-      model: resolvedModelForLog,
-      path: pathForMetric,
-      statusCode,
-      name,
-      message: sanitizedDetail,
-    });
-
-    if (
-      statusCode === 401 ||
-      lower.includes('invalid api key') ||
-      lower.includes('incorrect api key') ||
-      lower.includes('api key not valid') ||
-      lower.includes('invalid x-api-key') ||
-      lower.includes('unauthenticated') ||
-      lower.includes('unauthorized')
-    ) {
-      return NextResponse.json(
-        {
-          code: 'KEY_REQUIRED',
-          error: 'The provider rejected the API key. Double-check your key in API Keys settings.',
-          setupHint: 'Verify there are no extra spaces or expired credentials for the selected model.',
-          detail: sanitizedDetail,
-        },
-        { status: 401 }
-      );
-    }
-
-    if (
-      statusCode === 402 ||
-      lower.includes('credit') ||
-      lower.includes('budget') ||
-      lower.includes('quota') ||
-      lower.includes('billing') ||
-      lower.includes('insufficient')
-    ) {
-      return NextResponse.json(
-        {
-          code: 'GATEWAY_BUDGET',
-          error: 'The API account reported a quota, credit, or billing limit for this model.',
-          detail: sanitizedDetail,
-        },
-        { status: 402 }
-      );
-    }
-
-    if (
-      statusCode === 404 ||
-      (lower.includes('model') &&
-        (lower.includes('not found') ||
-          lower.includes('does not exist') ||
-          lower.includes('not_found') ||
-          lower.includes('not supported') ||
-          lower.includes('access')))
-    ) {
-      return NextResponse.json(
-        {
-          code: 'MODEL_ACCESS',
-          error:
-            'Your key does not currently have access to that exact model ID. You can test your key or enter a custom model ID under Advanced in API Keys settings.',
-          detail: sanitizedDetail,
-        },
-        { status: 404 }
-      );
-    }
-
-    if (statusCode === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
-      return NextResponse.json(
-        {
-          code: 'RATE_LIMITED',
-          error: 'Rate limit reached for this provider right now. Pause a moment and try again.',
-          detail: sanitizedDetail,
-        },
-        { status: 429 }
-      );
-    }
-
-    if (
-      statusCode === 504 ||
-      lower.includes('timeout') ||
-      lower.includes('timed out') ||
-      lower.includes('aborted')
-    ) {
-      return NextResponse.json(
-        {
-          code: 'TIMEOUT',
-          error:
-            'The request took longer than the function timeout. Try switching Reasoning Effort to Medium and running again.',
-          detail: sanitizedDetail,
-        },
-        { status: 504 }
-      );
-    }
-
+  const parsed = DiscoverRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
     return NextResponse.json(
       {
-        code: 'DISCOVERY_ERROR',
-        error: 'Unable to complete this revelation unveiling. See diagnostic detail below.',
-        detail: sanitizedDetail,
+        error: parsed.error.issues[0]?.message ?? 'Invalid discovery parameters.',
+        issues: parsed.error.issues,
       },
-      { status: 500 }
+      { status: 400 }
     );
   }
+
+  const input = parsed.data;
+  const preset = MODEL_CATALOG[input.modelPreset ?? 'gemini-neon-high'];
+  const reasoningEffort = input.reasoningEffort ?? preset.defaultReasoning;
+  const routingMode = input.routingMode ?? 'auto';
+  const customModel = input.customModelId?.trim() || '';
+
+  const secretsToScrub: string[] = [];
+  const headerProviderKey = req.headers.get('x-phanerosis-api-key')?.trim() || '';
+  const headerGatewayKey = req.headers.get('x-phanerosis-gateway-key')?.trim() || '';
+  if (headerProviderKey) secretsToScrub.push(headerProviderKey);
+  if (headerGatewayKey) secretsToScrub.push(headerGatewayKey);
+
+  const providerKey = headerProviderKey || getServerProviderKey(preset.provider);
+  const gatewayToken = headerGatewayKey || getServerGatewayToken();
+  if (providerKey) secretsToScrub.push(providerKey);
+  if (gatewayToken) secretsToScrub.push(gatewayToken);
+
+  const useDirect =
+    routingMode === 'direct'
+      ? Boolean(providerKey)
+      : routingMode === 'auto' && Boolean(providerKey);
+
+  const useGateway = !useDirect && routingMode !== 'direct' && Boolean(gatewayToken);
+
+  if (!useDirect && !useGateway) {
+    metric('phanerosis.discovery.requests', 1, {
+      outcome: 'unconfigured',
+      lens: input.lens,
+      model: preset.id,
+      path: 'unconfigured',
+    });
+    return NextResponse.json(
+      {
+        code: 'KEY_REQUIRED',
+        provider: preset.provider,
+        providerLabel: preset.providerLabel,
+        modelLabel: preset.label,
+        error: `Add your ${preset.providerLabel} API key to run ${preset.label}.`,
+        setupHint: `Click "API Keys" to paste your ${preset.providerLabel} key (or upload a .env / .json keys file). Your keys remain privately inside your browser's localStorage. Alternatively, connect a Vercel AI Gateway key.`,
+      },
+      { status: 503 }
+    );
+  }
+
+  const pathForMetric: 'direct' | 'gateway' = useDirect ? 'direct' : 'gateway';
+  let resolvedModelForLog = '';
+  let activeModel: Parameters<typeof streamText>[0]['model'];
+  let gatewayOptions:
+    | {
+        tags: string[];
+        byok?: Record<string, Array<{ apiKey: string }>>;
+      }
+    | undefined;
+
+  if (useDirect) {
+    resolvedModelForLog = customModel || preset.directModelId;
+    activeModel = createDirectModel(preset.provider, providerKey, resolvedModelForLog);
+  } else {
+    resolvedModelForLog = customModel
+      ? customModel.includes('/')
+        ? customModel
+        : `${preset.provider}/${customModel}`
+      : preset.gatewayModelId;
+
+    activeModel = headerGatewayKey
+      ? createGateway({ apiKey: headerGatewayKey })(resolvedModelForLog)
+      : resolvedModelForLog;
+
+    gatewayOptions = {
+      tags: ['phanerosis', `lens:${input.lens}`, `model:${preset.id}`],
+    };
+
+    if (providerKey) {
+      gatewayOptions.byok = {
+        [preset.provider]: [{ apiKey: providerKey }],
+      };
+    }
+  }
+
+  const providerOpts = gatewayOptions ? { gateway: gatewayOptions } : undefined;
+  const userPrompt = buildDiscoveryPrompt(input);
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      let closed = false;
+      const send = (payload: Record<string, unknown>) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+        } catch {
+          closed = true;
+        }
+      };
+
+      const elapsedSec = () => Math.max(0, Math.round((performance.now() - startedAt) / 1000));
+
+      send({
+        type: 'status',
+        stage: 'thinking',
+        elapsedSec: 0,
+        message: `Entering deep contemplation with ${preset.label} (${reasoningEffort})…`,
+      });
+
+      // Keep connection alive with lightweight heartbeats during long reasoning phases
+      const heartbeat = setInterval(() => {
+        send({
+          type: 'heartbeat',
+          elapsedSec: elapsedSec(),
+        });
+      }, 3000);
+
+      try {
+        let rawOutput: RevelationLLMOutput | undefined;
+        let usedModelId: string | undefined;
+        let capturedStreamError: unknown = null;
+        let lastProgressSig = '';
+        let lastProgressAt = 0;
+
+        try {
+          const result = streamText({
+            model: activeModel,
+            system: PHANEROSIS_SYSTEM_PROMPT,
+            prompt: userPrompt,
+            reasoning: reasoningEffort,
+            maxOutputTokens: 16384,
+            output: Output.object({
+              schema: RevelationLLMOutputSchema,
+            }),
+            providerOptions: providerOpts,
+            onError({ error }) {
+              capturedStreamError = error;
+            },
+          });
+
+          for await (const partial of result.partialOutputStream) {
+            const p = partial as Partial<RevelationLLMOutput> | undefined;
+            if (!p) continue;
+
+            const title = typeof p.title === 'string' ? p.title : '';
+            const subtitle = typeof p.subtitle === 'string' ? p.subtitle : '';
+            const anchorsCount = Array.isArray(p.canonArc) ? p.canonArc.length : 0;
+            const lexiconCount = Array.isArray(p.lexicon) ? p.lexicon.length : 0;
+            const movementsCount = Array.isArray(p.movements) ? p.movements.length : 0;
+
+            const sig = `${title.length}:${subtitle.length}:${anchorsCount}:${lexiconCount}:${movementsCount}`;
+            const now = Date.now();
+            if (sig !== lastProgressSig && now - lastProgressAt >= 400) {
+              lastProgressSig = sig;
+              lastProgressAt = now;
+              send({
+                type: 'progress',
+                title,
+                subtitle,
+                anchorsCount,
+                lexiconCount,
+                movementsCount,
+                elapsedSec: elapsedSec(),
+              });
+            }
+          }
+
+          if (capturedStreamError) {
+            throw capturedStreamError;
+          }
+
+          rawOutput = await result.output;
+          const respMeta = await result.response;
+          usedModelId = respMeta.modelId;
+        } catch (primaryErr) {
+          const extracted = extractErrorDetails(primaryErr);
+          if (!isStructuredOutputFailure(extracted.name, extracted.message)) {
+            throw primaryErr;
+          }
+
+          console.warn('[phanerosis/discover] structured output fallback triggered', {
+            model: resolvedModelForLog,
+            path: pathForMetric,
+            name: extracted.name,
+            message: sanitizeErrorDetail(extracted.message, secretsToScrub),
+          });
+
+          send({
+            type: 'status',
+            stage: 'fallback',
+            elapsedSec: elapsedSec(),
+            message: 'Refining structure via direct JSON unveiling…',
+          });
+
+          const fallbackResult = await generateText({
+            model: activeModel,
+            system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}`,
+            prompt: userPrompt,
+            reasoning: reasoningEffort,
+            maxOutputTokens: 16384,
+            providerOptions: providerOpts,
+          });
+
+          const parsedJson = extractJsonObject(fallbackResult.text);
+          const validated = RevelationLLMOutputSchema.safeParse(parsedJson);
+          if (!validated.success) {
+            throw new Error(
+              `Structured JSON validation failed: ${validated.error.issues[0]?.path.join('.')} ${validated.error.issues[0]?.message ?? ''}`
+            );
+          }
+          rawOutput = validated.data;
+          usedModelId = fallbackResult.response.modelId;
+        }
+
+        if (!rawOutput) {
+          throw new Error('The revelation engine returned an empty structured response.');
+        }
+
+        const normalized = normalizeRevelationOutput(rawOutput, input.lens);
+
+        const revelation: Revelation = {
+          ...normalized,
+          id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          isLiveGenerated: true,
+          createdAt: new Date().toISOString(),
+          modelLabel: `${preset.label} (${reasoningEffort})`,
+        };
+
+        metric('phanerosis.discovery.requests', 1, {
+          outcome: 'success',
+          lens: input.lens,
+          model: preset.id,
+          path: pathForMetric,
+        });
+        metric('phanerosis.discovery.duration_ms', Math.round(performance.now() - startedAt), {
+          lens: input.lens,
+          model: preset.id,
+        });
+
+        send({
+          type: 'complete',
+          revelation,
+          modelUsed: usedModelId ?? resolvedModelForLog,
+          routePath: pathForMetric,
+          elapsedSec: elapsedSec(),
+        });
+      } catch (err) {
+        metric('phanerosis.discovery.requests', 1, {
+          outcome: 'error',
+          lens: input.lens,
+          model: preset.id,
+          path: pathForMetric,
+        });
+        metric('phanerosis.discovery.duration_ms', Math.round(performance.now() - startedAt), {
+          lens: input.lens,
+          model: preset.id,
+        });
+
+        const { message, statusCode, name } = extractErrorDetails(err);
+        const sanitizedDetail = sanitizeErrorDetail(message, secretsToScrub);
+
+        console.error('[phanerosis/discover]', {
+          model: resolvedModelForLog,
+          path: pathForMetric,
+          statusCode,
+          name,
+          elapsedSec: elapsedSec(),
+          message: sanitizedDetail,
+        });
+
+        const classified = classifyError(statusCode, sanitizedDetail);
+        send({
+          type: 'error',
+          code: classified.code,
+          error: classified.error,
+          setupHint: classified.setupHint,
+          detail: sanitizedDetail,
+        });
+      } finally {
+        clearInterval(heartbeat);
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // Stream may already be closed if client aborted
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+    },
+  });
 }

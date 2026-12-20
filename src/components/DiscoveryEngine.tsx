@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Sparkles,
   Tag,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   BIBLICAL_LANGUAGES,
@@ -47,6 +48,16 @@ const CONTEMPLATION_PHRASES = [
   'Shaping the unveiling in Phanerosis’ voice…',
 ];
 
+interface LiveProgressState {
+  stageMessage: string;
+  elapsedSec: number;
+  title: string;
+  subtitle: string;
+  anchorsCount: number;
+  lexiconCount: number;
+  movementsCount: number;
+}
+
 export function DiscoveryEngine({
   initialLens = 'multi-connection',
   initialQuery = '',
@@ -68,12 +79,23 @@ export function DiscoveryEngine({
   const [seedIndex, setSeedIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [phraseIdx, setPhraseIdx] = useState(0);
+  const [liveProgress, setLiveProgress] = useState<LiveProgressState>({
+    stageMessage: '',
+    elapsedSec: 0,
+    title: '',
+    subtitle: '',
+    anchorsCount: 0,
+    lexiconCount: 0,
+    movementsCount: 0,
+  });
   const [errorState, setErrorState] = useState<{
     code?: string;
     message: string;
     setupHint?: string;
     detail?: string;
   } | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (initialQuery) setQuery(initialQuery);
@@ -95,9 +117,15 @@ export function DiscoveryEngine({
     if (!isLoading) return;
     const timer = setInterval(() => {
       setPhraseIdx((prev) => (prev + 1) % CONTEMPLATION_PHRASES.length);
-    }, 3200);
+    }, 3400);
     return () => clearInterval(timer);
   }, [isLoading]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const toggleItem = (
     item: string,
@@ -127,6 +155,12 @@ export function DiscoveryEngine({
     setSeedIndex((i) => i + 1);
   };
 
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsLoading(false);
+  };
+
   const selectedMeta = MODEL_CATALOG[modelPreset];
   const activeProviderKey = getProviderKey(apiSettings, selectedMeta.provider);
   const hasGatewayKey = Boolean(apiSettings.keys.gateway.trim());
@@ -140,9 +174,22 @@ export function DiscoveryEngine({
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setErrorState(null);
     setIsLoading(true);
     setPhraseIdx(0);
+    setLiveProgress({
+      stageMessage: `Connecting to ${selectedMeta.label} (${reasoningEffort})…`,
+      elapsedSec: 0,
+      title: '',
+      subtitle: '',
+      anchorsCount: 0,
+      lexiconCount: 0,
+      movementsCount: 0,
+    });
 
     try {
       const headers: Record<string, string> = {
@@ -158,6 +205,7 @@ export function DiscoveryEngine({
       const res = await fetch('/api/discover', {
         method: 'POST',
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           lens,
           query: query.trim(),
@@ -172,31 +220,148 @@ export function DiscoveryEngine({
         }),
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get('content-type') || '';
 
       if (!res.ok) {
-        setErrorState({
-          code: data.code,
-          message: data.error || 'Could not unveil this revelation right now.',
-          setupHint: data.setupHint,
-          detail: data.detail,
-        });
+        if (contentType.includes('application/json')) {
+          const data = await res.json();
+          setErrorState({
+            code: data.code,
+            message: data.error || 'Could not unveil this revelation right now.',
+            setupHint: data.setupHint,
+            detail: data.detail,
+          });
+        } else {
+          const text = (await res.text()).trim().slice(0, 220);
+          setErrorState({
+            message: `Server returned HTTP ${res.status}.`,
+            detail: text || 'No additional detail provided.',
+          });
+        }
         return;
       }
 
+      // Handle NDJSON live stream
+      if (res.body && contentType.includes('application/x-ndjson')) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let completed = false;
+        let receivedError = false;
+
+        const processLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+
+          let evt: Record<string, unknown>;
+          try {
+            evt = JSON.parse(trimmed) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+
+          if (evt.type === 'status') {
+            setLiveProgress((prev) => ({
+              ...prev,
+              stageMessage:
+                typeof evt.message === 'string' ? evt.message : prev.stageMessage,
+              elapsedSec:
+                typeof evt.elapsedSec === 'number' ? evt.elapsedSec : prev.elapsedSec,
+            }));
+          } else if (evt.type === 'heartbeat') {
+            setLiveProgress((prev) => ({
+              ...prev,
+              elapsedSec:
+                typeof evt.elapsedSec === 'number' ? evt.elapsedSec : prev.elapsedSec,
+            }));
+          } else if (evt.type === 'progress') {
+            setLiveProgress((prev) => ({
+              ...prev,
+              title: typeof evt.title === 'string' ? evt.title : prev.title,
+              subtitle: typeof evt.subtitle === 'string' ? evt.subtitle : prev.subtitle,
+              anchorsCount:
+                typeof evt.anchorsCount === 'number' ? evt.anchorsCount : prev.anchorsCount,
+              lexiconCount:
+                typeof evt.lexiconCount === 'number' ? evt.lexiconCount : prev.lexiconCount,
+              movementsCount:
+                typeof evt.movementsCount === 'number'
+                  ? evt.movementsCount
+                  : prev.movementsCount,
+              elapsedSec:
+                typeof evt.elapsedSec === 'number' ? evt.elapsedSec : prev.elapsedSec,
+            }));
+          } else if (evt.type === 'complete' && evt.revelation) {
+            completed = true;
+            onDiscovered(evt.revelation as Revelation);
+          } else if (evt.type === 'error') {
+            receivedError = true;
+            setErrorState({
+              code: typeof evt.code === 'string' ? evt.code : 'DISCOVERY_ERROR',
+              message:
+                typeof evt.error === 'string'
+                  ? evt.error
+                  : 'Unable to complete this revelation unveiling.',
+              setupHint: typeof evt.setupHint === 'string' ? evt.setupHint : undefined,
+              detail: typeof evt.detail === 'string' ? evt.detail : undefined,
+            });
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            processLine(line);
+          }
+        }
+
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+
+        if (!completed && !receivedError && !controller.signal.aborted) {
+          setErrorState({
+            code: 'TIMEOUT',
+            message: 'The stream closed before finishing the revelation.',
+            setupHint: 'Try switching Reasoning Effort to Low or Medium and running again.',
+          });
+        }
+        return;
+      }
+
+      // Legacy plain JSON fallback
+      const data = await res.json();
       if (data.revelation) {
         onDiscovered(data.revelation as Revelation);
       } else {
         setErrorState({ message: 'No revelation payload was returned.' });
       }
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Connection closed unexpectedly.';
       setErrorState({
         message: 'Network interruption while reaching the revelation engine. Please try again.',
+        detail: msg,
       });
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setIsLoading(false);
     }
   };
+
+  const hasEmergingContent =
+    Boolean(liveProgress.title) ||
+    liveProgress.anchorsCount > 0 ||
+    liveProgress.lexiconCount > 0 ||
+    liveProgress.movementsCount > 0;
 
   return (
     <div className="mx-auto max-w-4xl px-4 pb-24 pt-8 sm:px-6 lg:px-8">
@@ -524,7 +689,7 @@ export function DiscoveryEngine({
             <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--text-muted)' }}>
               Reasoning Effort
             </p>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {REASONING_EFFORTS.map((effort) => {
                 const active = reasoningEffort === effort;
                 return (
@@ -625,31 +790,47 @@ export function DiscoveryEngine({
                 : 'server gateway / add key'}
           </p>
 
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="inline-flex min-w-[205px] items-center justify-center gap-2 rounded-full px-7 py-3 text-xs font-semibold uppercase tracking-[0.18em] transition-all hover:opacity-92 disabled:opacity-70"
-            style={{
-              backgroundColor: 'var(--accent-gold)',
-              color: 'var(--bg-canvas)',
-            }}
-          >
-            {isLoading ? (
-              <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                Unveiling…
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                Unveil the Mystery
-              </>
+          <div className="flex items-center gap-2">
+            {isLoading && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="inline-flex items-center gap-1.5 rounded-full border px-4 py-3 text-xs font-medium transition-colors"
+                style={{
+                  borderColor: 'var(--border-muted)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <X className="h-3.5 w-3.5" />
+                Cancel
+              </button>
             )}
-          </button>
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="inline-flex min-w-[205px] items-center justify-center gap-2 rounded-full px-7 py-3 text-xs font-semibold uppercase tracking-[0.18em] transition-all hover:opacity-92 disabled:opacity-70"
+              style={{
+                backgroundColor: 'var(--accent-gold)',
+                color: 'var(--bg-canvas)',
+              }}
+            >
+              {isLoading ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  Unveiling ({liveProgress.elapsedSec}s)…
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Unveil the Mystery
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </form>
 
-      {/* Calm Loading Veil */}
+      {/* Live Streaming Unveiling Preview Card */}
       {isLoading && (
         <div className="sanctuary-card mt-6 rounded-2xl p-8 text-center">
           <div
@@ -662,15 +843,57 @@ export function DiscoveryEngine({
           >
             <Sparkles className="h-5 w-5" />
           </div>
-          <p
-            className="font-display text-xl italic"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            {CONTEMPLATION_PHRASES[phraseIdx]}
-          </p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-            Contemplating with {selectedMeta.label} ({reasoningEffort})…
-          </p>
+
+          {hasEmergingContent ? (
+            <div className="mx-auto max-w-2xl">
+              <p
+                className="text-[10px] font-semibold uppercase tracking-[0.24em]"
+                style={{ color: 'var(--accent-gold)' }}
+              >
+                Unveiling Live · {liveProgress.elapsedSec}s elapsed
+              </p>
+              {liveProgress.title && (
+                <h2
+                  className="font-display mt-2 text-2xl font-semibold sm:text-3xl"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {liveProgress.title}
+                </h2>
+              )}
+              {liveProgress.subtitle && (
+                <p
+                  className="font-scripture mt-1.5 text-sm italic"
+                  style={{ color: 'var(--accent-gold)' }}
+                >
+                  {liveProgress.subtitle}
+                </p>
+              )}
+              <div
+                className="mt-4 flex flex-wrap items-center justify-center gap-3 text-xs"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span>{liveProgress.anchorsCount} scriptures anchored</span>
+                <span style={{ color: 'var(--accent-gold)' }}>·</span>
+                <span>{liveProgress.lexiconCount} word pictures</span>
+                <span style={{ color: 'var(--accent-gold)' }}>·</span>
+                <span>{liveProgress.movementsCount} movements woven</span>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p
+                className="font-display text-xl italic"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {CONTEMPLATION_PHRASES[phraseIdx]}
+              </p>
+              <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                {liveProgress.stageMessage ||
+                  `Contemplating with ${selectedMeta.label} (${reasoningEffort})…`}{' '}
+                ({liveProgress.elapsedSec}s)
+              </p>
+            </>
+          )}
         </div>
       )}
     </div>
