@@ -415,6 +415,8 @@ export async function POST(req: Request) {
         let rawOutput: RevelationLLMOutput | undefined;
         let usedModelId: string | undefined;
         let capturedStreamError: unknown = null;
+        let primaryFinishReason: string | undefined;
+        let primaryTotalTokens: number | undefined;
         let lastProgressSig = '';
         let lastProgressAt = 0;
 
@@ -424,7 +426,6 @@ export async function POST(req: Request) {
             system: PHANEROSIS_SYSTEM_PROMPT,
             prompt: userPrompt,
             reasoning: reasoningEffort,
-            maxOutputTokens: 16384,
             output: Output.object({
               schema: RevelationLLMOutputSchema,
             }),
@@ -434,30 +435,40 @@ export async function POST(req: Request) {
             },
           });
 
-          for await (const partial of result.partialOutputStream) {
-            const p = partial as Partial<RevelationLLMOutput> | undefined;
-            if (!p) continue;
+          try {
+            for await (const partial of result.partialOutputStream) {
+              const p = partial as Partial<RevelationLLMOutput> | undefined;
+              if (!p) continue;
 
-            const title = typeof p.title === 'string' ? p.title : '';
-            const subtitle = typeof p.subtitle === 'string' ? p.subtitle : '';
-            const anchorsCount = Array.isArray(p.canonArc) ? p.canonArc.length : 0;
-            const lexiconCount = Array.isArray(p.lexicon) ? p.lexicon.length : 0;
-            const movementsCount = Array.isArray(p.movements) ? p.movements.length : 0;
+              const title = typeof p.title === 'string' ? p.title : '';
+              const subtitle = typeof p.subtitle === 'string' ? p.subtitle : '';
+              const anchorsCount = Array.isArray(p.canonArc) ? p.canonArc.length : 0;
+              const lexiconCount = Array.isArray(p.lexicon) ? p.lexicon.length : 0;
+              const movementsCount = Array.isArray(p.movements) ? p.movements.length : 0;
 
-            const sig = `${title.length}:${subtitle.length}:${anchorsCount}:${lexiconCount}:${movementsCount}`;
-            const now = Date.now();
-            if (sig !== lastProgressSig && now - lastProgressAt >= 400) {
-              lastProgressSig = sig;
-              lastProgressAt = now;
-              send({
-                type: 'progress',
-                title,
-                subtitle,
-                anchorsCount,
-                lexiconCount,
-                movementsCount,
-                elapsedSec: elapsedSec(),
-              });
+              const sig = `${title.length}:${subtitle.length}:${anchorsCount}:${lexiconCount}:${movementsCount}`;
+              const now = Date.now();
+              if (sig !== lastProgressSig && now - lastProgressAt >= 400) {
+                lastProgressSig = sig;
+                lastProgressAt = now;
+                send({
+                  type: 'progress',
+                  title,
+                  subtitle,
+                  anchorsCount,
+                  lexiconCount,
+                  movementsCount,
+                  elapsedSec: elapsedSec(),
+                });
+              }
+            }
+          } finally {
+            try {
+              primaryFinishReason = await result.finishReason;
+              const usage = await result.usage;
+              primaryTotalTokens = usage?.totalTokens;
+            } catch {
+              // Ignore metadata read errors if stream errored early
             }
           }
 
@@ -474,10 +485,16 @@ export async function POST(req: Request) {
             throw primaryErr;
           }
 
+          const fallbackReasoning =
+            reasoningEffort === 'xhigh' || reasoningEffort === 'high' ? 'medium' : 'low';
+
           console.warn('[phanerosis/discover] structured output fallback triggered', {
             model: resolvedModelForLog,
             path: pathForMetric,
             name: extracted.name,
+            finishReason: primaryFinishReason,
+            totalTokens: primaryTotalTokens,
+            fallbackReasoning,
             message: sanitizeErrorDetail(extracted.message, secretsToScrub),
           });
 
@@ -492,12 +509,18 @@ export async function POST(req: Request) {
             model: activeModel,
             system: `${PHANEROSIS_SYSTEM_PROMPT}\n\n${RAW_JSON_SHAPE_HINT}`,
             prompt: userPrompt,
-            reasoning: reasoningEffort,
-            maxOutputTokens: 16384,
+            reasoning: fallbackReasoning,
             providerOptions: providerOpts,
           });
 
-          const parsedJson = extractJsonObject(fallbackResult.text);
+          const trimmedFallback = fallbackResult.text.trim();
+          if (!trimmedFallback) {
+            throw new Error(
+              `Model returned empty text (finishReason: ${fallbackResult.finishReason ?? 'unknown'})`
+            );
+          }
+
+          const parsedJson = extractJsonObject(trimmedFallback);
           const validated = RevelationLLMOutputSchema.safeParse(parsedJson);
           if (!validated.success) {
             throw new Error(

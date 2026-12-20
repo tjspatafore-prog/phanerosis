@@ -112,7 +112,7 @@ export async function POST(req: Request) {
     const result = await generateText({
       model,
       prompt: 'Reply with only the word OK.',
-      maxOutputTokens: 32,
+      reasoning: 'low',
     });
 
     return NextResponse.json({
