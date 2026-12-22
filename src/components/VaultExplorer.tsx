@@ -4,8 +4,10 @@ import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
+  Download,
   Layers,
   Network,
+  RefreshCw,
   Search,
   Sparkles,
   Tag,
@@ -20,6 +22,10 @@ import {
   type DiscoveryLens,
   type Revelation,
 } from '@/types/revelation';
+import {
+  downloadAllRevelationsPdf,
+  downloadSingleRevelationPdf,
+} from '@/lib/pdf-download';
 
 interface VaultExplorerProps {
   revelations: Revelation[];
@@ -40,6 +46,8 @@ export function VaultExplorer({
   const [subFilter, setSubFilter] = useState<string | null>(null);
   const [langFilter, setLangFilter] = useState<BiblicalLanguage | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingAll, setDownloadingAll] = useState(false);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -79,6 +87,31 @@ export function VaultExplorer({
     setSubFilter(null);
   };
 
+  const handleDownloadAll = async () => {
+    if (downloadingAll || revelations.length === 0) return;
+    setDownloadingAll(true);
+    try {
+      await downloadAllRevelationsPdf(revelations);
+    } catch {
+      // Fail quietly in UI
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+
+  const handleDownloadOne = async (e: React.MouseEvent, rev: Revelation) => {
+    e.stopPropagation();
+    if (downloadingId === rev.id) return;
+    setDownloadingId(rev.id);
+    try {
+      await downloadSingleRevelationPdf(rev);
+    } catch {
+      // Fail quietly in UI
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl px-4 pb-24 pt-8 sm:px-6 lg:px-8">
       {/* Sanctuary Hero */}
@@ -103,33 +136,57 @@ export function VaultExplorer({
             'Deep biblical truths excavated strictly from Scripture—Hebrew, Greek, and Aramaic word pictures woven from Genesis to Revelation.'}
         </p>
 
-        {!headingOverride && (
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+          {!headingOverride && (
+            <>
+              <button
+                onClick={() => onOpenEngine('multi-connection')}
+                className="inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.16em] transition-all hover:opacity-92"
+                style={{
+                  backgroundColor: 'var(--accent-gold)',
+                  color: 'var(--bg-canvas)',
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Unveil a New Truth
+              </button>
+              <button
+                onClick={() => handleLensChange('multi-connection')}
+                className="inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-medium tracking-wide transition-colors"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Network className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+                Explore Multi-Connection Weaves
+              </button>
+            </>
+          )}
+
+          {revelations.length > 0 && (
             <button
-              onClick={() => onOpenEngine('multi-connection')}
-              className="inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.16em] transition-all hover:opacity-92"
-              style={{
-                backgroundColor: 'var(--accent-gold)',
-                color: 'var(--bg-canvas)',
-              }}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Unveil a New Truth
-            </button>
-            <button
-              onClick={() => handleLensChange('multi-connection')}
-              className="inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-medium tracking-wide transition-colors"
+              onClick={handleDownloadAll}
+              disabled={downloadingAll}
+              className="inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] transition-all hover:opacity-92 disabled:opacity-65"
               style={{
                 borderColor: 'var(--border-strong)',
-                backgroundColor: 'var(--bg-surface)',
-                color: 'var(--text-primary)',
+                backgroundColor: 'var(--accent-gold-soft)',
+                color: 'var(--accent-gold)',
               }}
             >
-              <Network className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
-              Explore Multi-Connection Weaves
+              {downloadingAll ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {downloadingAll
+                ? 'Preparing PDF…'
+                : `Download ALL Revelations (${revelations.length})`}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* Three Lenses Bar */}
@@ -152,7 +209,7 @@ export function VaultExplorer({
               </span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              Every curated &amp; saved unveiling across the entire canon.
+              Every curated &amp; permanently unveiled truth across the entire canon.
             </p>
           </button>
 
@@ -318,11 +375,22 @@ export function VaultExplorer({
           {filtered.map((rev) => {
             const bookChain = Array.from(new Set(rev.canonArc.map((a) => a.book))).slice(0, 5);
             const saved = savedIds.has(rev.id);
+            const isDownloading = downloadingId === rev.id;
+
             return (
-              <button
+              <article
                 key={rev.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => onSelectRevelation(rev)}
-                className="sanctuary-card group flex h-full flex-col rounded-2xl p-6 text-left transition-all duration-300 hover:-translate-y-1"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectRevelation(rev);
+                  }
+                }}
+                className="sanctuary-card group flex h-full cursor-pointer flex-col rounded-2xl p-6 text-left transition-all duration-300 hover:-translate-y-1 focus:outline-none focus:ring-1"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span
@@ -382,41 +450,64 @@ export function VaultExplorer({
                   {rev.canonArc.length > 5 && <span>…</span>}
                 </div>
 
-                <div className="mt-4 flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1">
-                    {rev.languages.map((lang) => (
-                      <span
-                        key={lang}
-                        className="rounded px-2 py-0.5 text-[10px] font-medium"
-                        style={{
-                          backgroundColor:
-                            lang === 'Hebrew'
-                              ? 'var(--lang-hebrew-soft)'
-                              : lang === 'Aramaic'
-                                ? 'var(--lang-aramaic-soft)'
-                                : 'var(--lang-greek-soft)',
-                          color:
-                            lang === 'Hebrew'
-                              ? 'var(--lang-hebrew)'
-                              : lang === 'Aramaic'
-                                ? 'var(--lang-aramaic)'
-                                : 'var(--lang-greek)',
-                        }}
-                      >
-                        {lang}
-                      </span>
-                    ))}
-                  </div>
+                <div className="mt-3 flex flex-wrap gap-1">
+                  {rev.languages.map((lang) => (
+                    <span
+                      key={lang}
+                      className="rounded px-2 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor:
+                          lang === 'Hebrew'
+                            ? 'var(--lang-hebrew-soft)'
+                            : lang === 'Aramaic'
+                              ? 'var(--lang-aramaic-soft)'
+                              : 'var(--lang-greek-soft)',
+                        color:
+                          lang === 'Hebrew'
+                            ? 'var(--lang-hebrew)'
+                            : lang === 'Aramaic'
+                              ? 'var(--lang-aramaic)'
+                              : 'var(--lang-greek)',
+                      }}
+                    >
+                      {lang}
+                    </span>
+                  ))}
+                </div>
+
+                {/* Card Actions Row */}
+                <div
+                  className="mt-4 flex items-center justify-between gap-2 border-t pt-3.5"
+                  style={{ borderColor: 'var(--border-muted)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => handleDownloadOne(e, rev)}
+                    disabled={isDownloading}
+                    className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[10px] font-semibold uppercase tracking-wider transition-colors hover:opacity-90 disabled:opacity-60"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      backgroundColor: 'var(--bg-inset)',
+                      color: 'var(--accent-gold)',
+                    }}
+                  >
+                    {isDownloading ? (
+                      <RefreshCw className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    {isDownloading ? 'PDF…' : 'Download Revelation'}
+                  </button>
 
                   <span
                     className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider"
                     style={{ color: 'var(--accent-gold)' }}
                   >
-                    Enter
+                    Read
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
                   </span>
                 </div>
-              </button>
+              </article>
             );
           })}
         </div>

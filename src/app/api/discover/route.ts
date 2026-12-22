@@ -19,6 +19,7 @@ import {
   type RevelationLLMOutput,
 } from '@/types/revelation';
 import { buildDiscoveryPrompt, PHANEROSIS_SYSTEM_PROMPT } from '@/lib/phanerosis-prompt';
+import { savePermanentRevelation } from '@/lib/revelation-store';
 
 // Vercel Fluid Compute supports 300s on all plans including Hobby
 export const maxDuration = 300;
@@ -615,9 +616,21 @@ export async function POST(req: Request) {
           model: preset.id,
         });
 
+        let persisted = false;
+        try {
+          const saveRes = await savePermanentRevelation(revelation);
+          persisted = saveRes.persisted;
+          if (persisted) {
+            revelation.persisted = true;
+          }
+        } catch (storeErr) {
+          console.error('[phanerosis/discover] Failed to persist revelation to Blob:', storeErr);
+        }
+
         send({
           type: 'complete',
           revelation,
+          persisted,
           modelUsed: usedModelId ?? resolvedModelForLog,
           routePath: pathForMetric,
           elapsedSec: elapsedSec(),

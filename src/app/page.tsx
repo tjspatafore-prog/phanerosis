@@ -24,6 +24,7 @@ export default function HomePage() {
   const [view, setView] = useState<AppView>('vault');
   const [previousView, setPreviousView] = useState<'vault' | 'engine' | 'saved'>('vault');
   const [selectedRevelation, setSelectedRevelation] = useState<Revelation | null>(null);
+  const [vaultRevelations, setVaultRevelations] = useState<Revelation[]>(CURATED_REVELATIONS);
   const [savedRevelations, setSavedRevelations] = useState<Revelation[]>([]);
   const [theme, setTheme] = useState<'sanctuary' | 'parchment'>('sanctuary');
   const [philosophyOpen, setPhilosophyOpen] = useState(false);
@@ -53,6 +54,18 @@ export default function HomePage() {
     } catch {
       // Ignore storage access errors
     }
+
+    // Hydrate permanently saved revelations from Vercel Blob into The Vault
+    fetch('/api/revelations', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.revelations) && data.revelations.length > 0) {
+          setVaultRevelations(data.revelations as Revelation[]);
+        }
+      })
+      .catch(() => {
+        // Keep curated revelations on network failure
+      });
   }, []);
 
   const persistSaved = (next: Revelation[]) => {
@@ -129,6 +142,9 @@ export default function HomePage() {
     if (!savedIds.has(rev.id)) {
       persistSaved([rev, ...savedRevelations]);
     }
+    setVaultRevelations((prev) =>
+      prev.some((r) => r.id === rev.id) ? prev : [rev, ...prev]
+    );
     setPreviousView('engine');
     setSelectedRevelation(rev);
     setView('detail');
@@ -151,7 +167,7 @@ export default function HomePage() {
       <main className="flex-1">
         {view === 'vault' && (
           <VaultExplorer
-            revelations={CURATED_REVELATIONS}
+            revelations={vaultRevelations}
             savedIds={savedIds}
             onSelectRevelation={handleSelectRevelation}
             onOpenEngine={handleOpenEngine}

@@ -8,11 +8,14 @@ import {
   BookmarkCheck,
   Check,
   Copy,
+  Download,
   Printer,
+  RefreshCw,
   Scale,
   Sparkles,
 } from 'lucide-react';
 import { LENS_META, type Revelation } from '@/types/revelation';
+import { downloadSingleRevelationPdf } from '@/lib/pdf-download';
 import { CanonArcVisualizer } from './CanonArcVisualizer';
 import { LexiconCard } from './LexiconCard';
 
@@ -98,6 +101,7 @@ export function RevelationDetail({
   onExploreThread,
 }: RevelationDetailProps) {
   const [copied, setCopied] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [showLexicon, setShowLexicon] = useState(true);
 
   const handleCopy = async () => {
@@ -107,6 +111,18 @@ export function RevelationDetail({
       setTimeout(() => setCopied(false), 2400);
     } catch {
       // Fallback ignored gracefully
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      await downloadSingleRevelationPdf(revelation);
+    } catch {
+      // Fallback gracefully if PDF fails
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -139,6 +155,23 @@ export function RevelationDetail({
           >
             {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
             {isSaved ? 'Saved to My Unveiled' : 'Save Revelation'}
+          </button>
+
+          <button
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-all hover:opacity-92 disabled:opacity-70"
+            style={{
+              backgroundColor: 'var(--accent-gold)',
+              color: 'var(--bg-canvas)',
+            }}
+          >
+            {downloadingPdf ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {downloadingPdf ? 'Preparing PDF…' : 'Download Revelation'}
           </button>
 
           <button
@@ -204,6 +237,19 @@ export function RevelationDetail({
             >
               <Sparkles className="h-3 w-3" />
               {revelation.modelLabel ? `Live · ${revelation.modelLabel}` : 'Live Unveiling'}
+            </span>
+          )}
+          {revelation.persisted && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[10px] font-medium uppercase tracking-[0.16em]"
+              style={{
+                backgroundColor: 'var(--accent-gold-soft)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--accent-gold)',
+              }}
+            >
+              <Check className="h-3 w-3" />
+              Permanently Added to Vault
             </span>
           )}
         </div>

@@ -36,7 +36,12 @@ Click **API Keys** in the header (or inside **Live Engine**) to paste keys OR up
 - **Optional Vercel AI Gateway:** Automatically authenticates on Vercel via `VERCEL_OIDC_TOKEN` or accepts a personal `AI_GATEWAY_API_KEY`.
 - Emits low-cardinality Vercel Custom Metrics (`phanerosis.discovery.requests`, `phanerosis.discovery.duration_ms`) via `@vercel/functions`.
 
-### 4. Interactive Visual Tools
+### 4. Permanent Vault Storage & Heirloom PDF Exports
+- **Permanent Site-Wide Persistence (`@vercel/blob`):** Connect a **Vercel Blob** store (`phanerosis-vault`, Public) to your Vercel project so `BLOB_READ_WRITE_TOKEN` is injected. Every newly generated revelation is saved permanently to `revelations/<id>.json` and served via `GET /api/revelations` alongside the 9 curated studies.
+- **Download Revelation (PDF):** Click **Download Revelation** on any card in The Vault or inside any study view to download a formatted PDF (`phanerosis-<slug>.pdf`) with embedded Unicode fonts for English, Greek, Hebrew, and Aramaic.
+- **Download ALL Revelations (Compendium PDF):** Click **Download ALL Revelations** on the main screen to compile a complete multi-page PDF compendium (`phanerosis-all-revelations.pdf`) with a cover page, table of contents, and every revelation.
+
+### 5. Interactive Visual Tools
 - **66-Book Canon Cross-Reference Arc Visualizer (SVG):** Luminous Bézier arcs mapping every scripture anchor from Genesis to Revelation.
 - **Hebrew / Greek / Aramaic Word-Picture Cards** with RTL script rendering, transliteration, Strong's numbers, and cross-reference occurrences.
 - **Side-by-Side Comparison & Mirror Reversal Tables**, **Sanctuary Night / Vellum Parchment** themes, **My Unveiled** local library, **Markdown Study Export**, and clean **Print** styling.

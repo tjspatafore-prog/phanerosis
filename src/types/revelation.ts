@@ -361,6 +361,7 @@ export interface Revelation extends RevelationOutput {
   isLiveGenerated?: boolean;
   createdAt?: string;
   modelLabel?: string;
+  persisted?: boolean;
 }
 
 export const LENS_META: Record<
