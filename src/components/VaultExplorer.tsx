@@ -48,6 +48,7 @@ export function VaultExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadingAll, setDownloadingAll] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -89,11 +90,14 @@ export function VaultExplorer({
 
   const handleDownloadAll = async () => {
     if (downloadingAll || revelations.length === 0) return;
+    setDownloadError(null);
     setDownloadingAll(true);
     try {
       await downloadAllRevelationsPdf(revelations);
-    } catch {
-      // Fail quietly in UI
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Unable to prepare the PDF compendium right now.'
+      );
     } finally {
       setDownloadingAll(false);
     }
@@ -102,11 +106,14 @@ export function VaultExplorer({
   const handleDownloadOne = async (e: React.MouseEvent, rev: Revelation) => {
     e.stopPropagation();
     if (downloadingId === rev.id) return;
+    setDownloadError(null);
     setDownloadingId(rev.id);
     try {
       await downloadSingleRevelationPdf(rev);
-    } catch {
-      // Fail quietly in UI
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Unable to download this PDF right now.'
+      );
     } finally {
       setDownloadingId(null);
     }
@@ -187,6 +194,27 @@ export function VaultExplorer({
             </button>
           )}
         </div>
+
+        {downloadError && (
+          <div
+            className="mx-auto mt-5 flex max-w-xl items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-left text-xs"
+            style={{
+              backgroundColor: 'rgba(185, 68, 56, 0.12)',
+              borderColor: 'rgba(219, 98, 84, 0.45)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>{downloadError}</span>
+            <button
+              type="button"
+              onClick={() => setDownloadError(null)}
+              aria-label="Dismiss error"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Three Lenses Bar */}

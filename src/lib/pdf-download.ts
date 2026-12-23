@@ -20,6 +20,17 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+async function readErrorMessage(res: Response, fallbackLabel: string): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: string; detail?: string };
+    if (data.detail) return `${data.error || fallbackLabel} (${data.detail})`;
+    if (data.error) return data.error;
+  } catch {
+    // Non-JSON response
+  }
+  return `${fallbackLabel} (HTTP ${res.status})`;
+}
+
 export async function downloadSingleRevelationPdf(revelation: Revelation): Promise<void> {
   const filename = `phanerosis-${slugify(revelation.title)}.pdf`;
   const res = await fetch('/api/pdf', {
@@ -33,7 +44,7 @@ export async function downloadSingleRevelationPdf(revelation: Revelation): Promi
   });
 
   if (!res.ok) {
-    throw new Error(`PDF export failed (HTTP ${res.status})`);
+    throw new Error(await readErrorMessage(res, 'PDF export failed'));
   }
 
   const blob = await res.blob();
@@ -53,7 +64,7 @@ export async function downloadAllRevelationsPdf(revelations: Revelation[]): Prom
   });
 
   if (!res.ok) {
-    throw new Error(`Compendium PDF export failed (HTTP ${res.status})`);
+    throw new Error(await readErrorMessage(res, 'Compendium PDF export failed'));
   }
 
   const blob = await res.blob();

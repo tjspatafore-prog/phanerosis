@@ -62,9 +62,10 @@ export async function GET(req: Request) {
     return buildPdfResponse(pdf, `phanerosis-${slugifyFilename(target.title)}.pdf`);
   } catch (err) {
     console.error('[phanerosis/pdf] GET error:', err);
+    const detail = err instanceof Error ? err.message.slice(0, 220) : 'Unexpected PDF error';
     metric('phanerosis.pdf.generated', 1, { outcome: 'error', scope });
     metric('phanerosis.pdf.duration_ms', Math.round(performance.now() - startedAt), { scope });
-    return NextResponse.json({ error: 'Failed to generate PDF.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to generate PDF.', detail }, { status: 500 });
   }
 }
 
@@ -123,8 +124,9 @@ export async function POST(req: Request) {
     return buildPdfResponse(pdf, downloadName);
   } catch (err) {
     console.error('[phanerosis/pdf] POST error:', err);
+    const detail = err instanceof Error ? err.message.slice(0, 220) : 'Unexpected PDF error';
     metric('phanerosis.pdf.generated', 1, { outcome: 'error', scope });
     metric('phanerosis.pdf.duration_ms', Math.round(performance.now() - startedAt), { scope });
-    return NextResponse.json({ error: 'Failed to generate PDF.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to generate PDF.', detail }, { status: 500 });
   }
 }

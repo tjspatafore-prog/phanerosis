@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
 import { LENS_META, type Revelation } from '@/types/revelation';
@@ -794,10 +795,24 @@ export async function generateRevelationsPdf(
     throw new Error('At least one revelation is required to build a PDF.');
   }
 
+  const serifRegular = path.join(FONT_DIR, 'DejaVuSerif.ttf');
+  const serifBold = path.join(FONT_DIR, 'DejaVuSerif-Bold.ttf');
+  const serifItalic = path.join(FONT_DIR, 'DejaVuSerif-Italic.ttf');
+  const hebrewRegular = path.join(FONT_DIR, 'DejaVuSans.ttf');
+  const hebrewBold = path.join(FONT_DIR, 'DejaVuSans-Bold.ttf');
+
+  for (const fontPath of [serifRegular, serifBold, serifItalic, hebrewRegular, hebrewBold]) {
+    if (!fs.existsSync(fontPath)) {
+      throw new Error(`Required PDF font missing: ${path.basename(fontPath)}`);
+    }
+  }
+
   return new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'LETTER',
       bufferPages: true,
+      // Explicitly pass DejaVuSerif so PDFKit never tries to load standard-fonts/Helvetica.cjs
+      font: serifRegular,
       margins: { top: 56, bottom: 58, left: 54, right: 54 },
       info: {
         Title: options.isCompendium
@@ -814,11 +829,11 @@ export async function generateRevelationsPdf(
     doc.on('error', (err) => reject(err));
 
     // Register full Unicode DejaVu fonts
-    doc.registerFont('Serif', path.join(FONT_DIR, 'DejaVuSerif.ttf'));
-    doc.registerFont('SerifBold', path.join(FONT_DIR, 'DejaVuSerif-Bold.ttf'));
-    doc.registerFont('SerifItalic', path.join(FONT_DIR, 'DejaVuSerif-Italic.ttf'));
-    doc.registerFont('Hebrew', path.join(FONT_DIR, 'DejaVuSans.ttf'));
-    doc.registerFont('HebrewBold', path.join(FONT_DIR, 'DejaVuSans-Bold.ttf'));
+    doc.registerFont('Serif', serifRegular);
+    doc.registerFont('SerifBold', serifBold);
+    doc.registerFont('SerifItalic', serifItalic);
+    doc.registerFont('Hebrew', hebrewRegular);
+    doc.registerFont('HebrewBold', hebrewBold);
 
     const contentWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const isMultiCompendium = options.isCompendium && revelations.length > 1;

@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['pdfkit'],
   outputFileTracingIncludes: {
     '/api/pdf': [
+      './node_modules/pdfkit/js/standard-fonts/**/*',
       './node_modules/dejavu-fonts-ttf/ttf/DejaVuSerif.ttf',
       './node_modules/dejavu-fonts-ttf/ttf/DejaVuSerif-Bold.ttf',
       './node_modules/dejavu-fonts-ttf/ttf/DejaVuSerif-Italic.ttf',

@@ -102,6 +102,7 @@ export function RevelationDetail({
 }: RevelationDetailProps) {
   const [copied, setCopied] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [showLexicon, setShowLexicon] = useState(true);
 
   const handleCopy = async () => {
@@ -116,11 +117,12 @@ export function RevelationDetail({
 
   const handleDownloadPdf = async () => {
     if (downloadingPdf) return;
+    setPdfError(null);
     setDownloadingPdf(true);
     try {
       await downloadSingleRevelationPdf(revelation);
-    } catch {
-      // Fallback gracefully if PDF fails
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to download this PDF right now.');
     } finally {
       setDownloadingPdf(false);
     }
@@ -202,6 +204,19 @@ export function RevelationDetail({
           </button>
         </div>
       </div>
+
+      {pdfError && (
+        <div
+          className="no-print mb-6 rounded-xl border px-4 py-2.5 text-xs"
+          style={{
+            backgroundColor: 'rgba(185, 68, 56, 0.12)',
+            borderColor: 'rgba(219, 98, 84, 0.45)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {pdfError}
+        </div>
+      )}
 
       {/* Hero Title Block */}
       <header className="mb-10 text-center">
